@@ -46,7 +46,53 @@ IDE_DIR = os.path.join(BASE_DIR, "ide")
 EXAMPLES_DIR = os.path.join(BASE_DIR, "examples")
 
 DOWNLOADS = {}
+_DOWNLOAD_ORDER = []
 BUILD_DIR = None
+
+# ---------- 资源与请求上限（都是给本机“自己人”用的，防的是恶意网页跨站打进来）----------
+MAX_BODY = 8 * 1024 * 1024          # 请求体上限 8 MiB，再大一律 413
+MAX_OUTPUT = 8 * 1024 * 1024        # 单次运行输出上限 8 MiB，超出立即中断
+MAX_CONCURRENT_JOBS = 4             # 同时进行的运行/编译任务数上限
+MAX_DOWNLOADS = 20                  # 下载令牌保留个数，超出的丢最早的
+_NAME_BAD = '\\/:*?"<>|'
+_WIN_RESERVED = {"CON", "PRN", "AUX", "NUL"} | \
+                {f"COM{i}" for i in range(1, 10)} | {f"LPT{i}" for i in range(1, 10)}
+
+_JOBS = threading.BoundedSemaphore(MAX_CONCURRENT_JOBS)
+
+
+class OutputTooLarge(Exception):
+    """程序输出超过上限（多半是死循环里一直打印）。"""
+
+
+class CappedBuffer(io.StringIO):
+    """带上限的输出缓冲：超过 MAX_OUTPUT 立刻抛错，避免把内存吃光。"""
+
+    def __init__(self, limit=MAX_OUTPUT):
+        super().__init__()
+        self.limit = limit
+
+    def write(self, s):
+        if self.tell() + len(s) > self.limit:
+            raise OutputTooLarge()
+        return super().write(s)
+
+
+def safe_program_name(raw):
+    """把用户在界面上起的名字变成安全的文件名（去分隔符、去保留设备名）。"""
+    name = (raw or "程序").strip() or "程序"
+    name = "".join(c for c in name if c not in _NAME_BAD and ord(c) >= 32)
+    name = name.strip(" .")[:64] or "程序"
+    if name.split(".")[0].upper() in _WIN_RESERVED:
+        name = "_" + name
+    return name
+
+
+def remember_download(token, path):
+    DOWNLOADS[token] = path
+    _DOWNLOAD_ORDER.append(token)
+    while len(_DOWNLOAD_ORDER) > MAX_DOWNLOADS:
+        DOWNLOADS.pop(_DOWNLOAD_ORDER.pop(0), None)
 
 
 def output_dir():
@@ -89,12 +135,18 @@ def err_payload(e: ZyError):
 def handle_run(payload):
     code = payload.get("code", "")
     inputs = payload.get("inputs") or []
-    buf = io.StringIO()
+    buf = CappedBuffer()
     t0 = time.time()
     try:
         program = analyze(code)[0]
         interp = Interpreter(program, code, inputs=inputs, out=buf, max_steps=40_000_000)
         interp.run()
+    except OutputTooLarge:
+        return {"ok": False, "output": buf.getvalue(),
+                "error": {"stage": "运行", "line": 0, "col": 0,
+                          "message": f"程序输出太多（超过 {MAX_OUTPUT // 1048576} MB），已经停下",
+                          "hint": "多半是循环里一直在打印，检查一下循环条件"},
+                "ms": int((time.time() - t0) * 1000)}
     except ZyError as e:
         return {"ok": False, "output": buf.getvalue(), "error": err_payload(e),
                 "ms": int((time.time() - t0) * 1000)}
@@ -109,12 +161,20 @@ def handle_run(payload):
     return {"ok": True, "output": buf.getvalue(), "ms": int((time.time() - t0) * 1000)}
 
 
+def _too_deep(stage="检查"):
+    return {"ok": False, "error": {"stage": stage, "line": 0, "col": 0,
+                                   "message": "代码嵌套层数太多（括号或表达式套得太深）",
+                                   "hint": "拆成几步写，别把一整串括号叠在一起"}}
+
+
 def handle_check(payload):
     code = payload.get("code", "")
     try:
         program, result = analyze(code)
     except ZyError as e:
         return {"ok": False, "error": err_payload(e)}
+    except RecursionError:
+        return _too_deep("检查")
     funcs = "、".join(f"{n}({', '.join(s.params)})" for n, s in result.sigs.items())
     info = f"检查通过：{len(program.body)} 条顶层语句"
     if funcs:
@@ -136,13 +196,14 @@ def handle_emit(payload):
             text = CCGenerator(program, result, code).generate()
     except ZyError as e:
         return {"ok": False, "error": err_payload(e)}
+    except RecursionError:
+        return _too_deep("生成")
     return {"ok": True, "text": text}
 
 
 def handle_build(payload):
     code = payload.get("code", "")
-    name = (payload.get("name") or "程序").strip() or "程序"
-    name = "".join(c for c in name if c not in '\\/:*?"<>|')
+    name = safe_program_name(payload.get("name"))
     backend = payload.get("backend", "c")
     t0 = time.time()
     try:
@@ -156,6 +217,8 @@ def handle_build(payload):
             text = CCGenerator(program, result, code).generate()
     except ZyError as e:
         return {"ok": False, "error": err_payload(e), "log": ""}
+    except RecursionError:
+        return dict(_too_deep("生成"), log="")
 
     out_dir = output_dir()
     is_win = os.name == "nt"
@@ -187,7 +250,7 @@ def handle_build(payload):
                           "hint": log.splitlines()[0] if log else ""}}
     size = os.path.getsize(exe_path)
     token = secrets.token_urlsafe(12)
-    DOWNLOADS[token] = exe_path
+    remember_download(token, exe_path)
     size_text = f"{size / 1024:.0f} KB" if size < 1024 * 1024 else f"{size / 1048576:.1f} MB"
     return {"ok": True, "file": exe_name, "size": size_text,
             "ms": int((time.time() - t0) * 1000),
@@ -241,7 +304,14 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def read_json(self):
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if length < 0:
+            return None            # 400：长度非法
+        if length > MAX_BODY:
+            return None            # 413：太大了
         if not length:
             return {}
         try:
@@ -249,8 +319,27 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return {}
 
+    # ---------- 只认本机、只认同源：挡住随便哪个网页对 127.0.0.1 发请求 ----------
+    def guard(self):
+        port = self.server.server_address[1]
+        hosts = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
+        host = (self.headers.get("Host") or "").strip().lower()
+        if host and host not in hosts:
+            return False                     # 防 DNS 重绑定
+        origin = (self.headers.get("Origin") or "").strip().lower()
+        if origin and origin != "null":
+            if origin not in {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}:
+                return False                 # 防别的网站跨站调用
+        return True
+
+    def reject(self, code, message):
+        self.send_json({"ok": False, "error": {"stage": "请求", "line": 0, "col": 0,
+                                              "message": message, "hint": ""}}, code)
+
     # ---------- 路由 ----------
     def do_GET(self):
+        if not self.guard():
+            return self.reject(403, "这个请求不是中言工坊自己发出的，已拒绝")
         path = self.path.split("?")[0]
         if path in ("/", "/index.html"):
             return self.send_file(os.path.join(IDE_DIR, "index.html"), "text/html; charset=utf-8")
@@ -281,8 +370,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_error(404)
 
     def do_POST(self):
+        if not self.guard():
+            return self.reject(403, "这个请求不是中言工坊自己发出的，已拒绝")
         path = self.path.split("?")[0]
         payload = self.read_json()
+        if payload is None:
+            return self.reject(413, f"请求内容太大或格式不对（上限 {MAX_BODY // 1048576} MB）")
         routes = {
             "/api/run": handle_run,
             "/api/check": handle_check,
@@ -293,6 +386,9 @@ class Handler(BaseHTTPRequestHandler):
         if not fn:
             self.send_error(404)
             return
+        # 运行与编译都要占 CPU，最多同时 4 个，多了直接告诉界面“忙”
+        if not _JOBS.acquire(blocking=False):
+            return self.reject(503, "同时进行的任务太多，等前面那几个跑完再点")
         try:
             result = fn(payload)
         except Exception as e:      # 兜底，别让界面白屏
@@ -300,6 +396,8 @@ class Handler(BaseHTTPRequestHandler):
             traceback.print_exc()
             result = {"ok": False, "error": {"stage": "内部", "line": 0, "col": 0,
                                              "message": f"中言工坊内部出错：{e}", "hint": ""}}
+        finally:
+            _JOBS.release()
         self.send_json(result)
 
 
@@ -338,8 +436,11 @@ def notify(win_title, text):
 
 
 def lock_path():
+    """端口记录文件按用户区分，别让同一台机器上的其他账号塞一个假文件。"""
     import tempfile
-    return os.path.join(tempfile.gettempdir(), "zhongyan-ide.port")
+    tag = str(os.getuid()) if hasattr(os, "getuid") else \
+        "".join(c for c in os.environ.get("USERNAME", "u") if c.isalnum()) or "u"
+    return os.path.join(tempfile.gettempdir(), f"zhongyan-ide-{tag}.port")
 
 
 def running_port():
@@ -348,14 +449,20 @@ def running_port():
     try:
         with open(path, "r", encoding="utf-8") as f:
             port = int(f.read().strip())
+        if not 0 < port < 65536:
+            return 0
     except Exception:
         return 0
     import socket
     try:
         with socket.create_connection(("127.0.0.1", port), timeout=0.6) as s:
-            s.sendall(b"GET /api/ping HTTP/1.0\r\n\r\n")
-            data = s.recv(64)
-        if b"200" in data.split(b"\r\n")[0]:
+            s.sendall(b"GET /api/ping HTTP/1.0\r\n"
+                      b"Host: 127.0.0.1:" + str(port).encode() + b"\r\n\r\n")
+            data = s.recv(512)
+        head, _, body = data.partition(b"\r\n\r\n")
+        first_line = head.split(b"\r\n")[0]
+        # 光有 200 不够，得确实是中言工坊在应答
+        if b" 200 " in first_line and b"zhongyan" in body:
             return port
     except Exception:
         pass
