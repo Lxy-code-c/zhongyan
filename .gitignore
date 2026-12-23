@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+中言工坊.log
+构建结果/*
+!构建结果/说明.txt
+dist/*.zip
+build/__pycache__/

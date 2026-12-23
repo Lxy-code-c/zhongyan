@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>中言工坊 · 中文编程</title>
+<link rel="stylesheet" href="app.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23ff7a45'/%3E%3Ctext x='32' y='44' font-size='36' text-anchor='middle' fill='white' font-family='serif'%3E言%3C/text%3E%3C/svg%3E">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">言</div>
+    <div class="brand-text">
+      <h1>中言工坊</h1>
+      <p>中文编程语言 · 编译器与代码编辑器</p>
+    </div>
+  </div>
+  <div class="actions">
+    <button id="btn-run" class="btn primary" title="解释运行（F5）"><span class="ico">▶</span>运行<kbd>F5</kbd></button>
+    <button id="btn-build" class="btn" title="编译成可执行文件（Ctrl+B）"><span class="ico">⚙</span>构建程序</button>
+    <button id="btn-check" class="btn ghost" title="只检查语法和语义">检查</button>
+    <span class="sep"></span>
+    <button id="btn-new" class="btn ghost">新建</button>
+    <button id="btn-open" class="btn ghost">打开</button>
+    <button id="btn-save" class="btn ghost">保存</button>
+    <button id="btn-help" class="btn ghost">语法手册</button>
+  </div>
+</header>
+
+<main class="layout">
+  <aside class="sidebar">
+    <div class="side-head"><span>我的程序</span><button id="btn-add" class="mini" title="新建程序">＋</button></div>
+    <ul id="file-list" class="file-list"></ul>
+    <div class="side-head"><span>示例程序</span><span class="tag">点击试试</span></div>
+    <ul id="example-list" class="file-list"></ul>
+  </aside>
+
+  <section class="work">
+    <div class="tabbar">
+      <span class="tab-active"><span class="dot"></span><span id="filename">未命名.zy</span><span id="dirty" class="dirty" hidden>●</span></span>
+      <div class="spacer"></div>
+      <span class="kbd-hint">F5 运行 · Ctrl+B 构建 · Ctrl+S 保存</span>
+    </div>
+
+    <div class="editor-wrap" id="editor-wrap">
+      <div class="gutter" id="gutter"></div>
+      <div class="code-area">
+        <pre class="highlight" id="hl"><code></code></pre>
+        <textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off"></textarea>
+      </div>
+    </div>
+
+    <section class="panel" id="panel">
+      <div class="panel-tabs">
+        <button class="ptab active" data-tab="output">运行输出</button>
+        <button class="ptab" data-tab="problems">问题 <span id="problem-count" class="badge" hidden>0</span></button>
+        <button class="ptab" data-tab="c">生成的 C 代码</button>
+        <button class="ptab" data-tab="asm">汇编</button>
+        <div class="spacer"></div>
+        <button id="btn-clear" class="mini" title="清空输出">清空</button>
+        <button id="btn-collapse" class="mini" title="收起面板">▾</button>
+      </div>
+      <div class="panel-body">
+        <pre id="pane-output" class="pane active"></pre>
+        <ul id="pane-problems" class="pane problems"></ul>
+        <pre id="pane-c" class="pane code-view"></pre>
+        <pre id="pane-asm" class="pane code-view"></pre>
+      </div>
+      <div class="inputbar">
+        <label for="stdin">预设输入</label>
+        <input id="stdin" placeholder="程序里调用 输入() 时，按行依次提供内容（可选）">
+        <span id="status-run" class="status-run"></span>
+      </div>
+    </section>
+  </section>
+</main>
+
+<footer class="statusbar">
+  <span id="st-file">未命名.zy</span>
+  <span class="sep2"></span>
+  <span id="st-pos">第 1 行 第 1 列</span>
+  <span class="sep2"></span>
+  <span id="st-info">就绪</span>
+  <div class="spacer"></div>
+  <span id="st-backend">后端：解释器 / C / 汇编</span>
+  <span class="sep2"></span>
+  <span id="st-version">中言</span>
+</footer>
+
+<!-- 语法手册抽屉 -->
+<div class="drawer-mask" id="drawer-mask" hidden></div>
+<aside class="drawer" id="drawer" hidden>
+  <div class="drawer-head">
+    <h2>中言语法手册</h2>
+    <button id="btn-close-drawer" class="mini">✕</button>
+  </div>
+  <div class="drawer-body">
+    <section>
+      <h3>基本写法</h3>
+      <pre class="doc">设 名字 = "小明"          设 年龄 = 12
+打印("你好，", 名字)      打印(年龄 * 2)
+
+如果 年龄 >= 12 {
+    打印("大孩子了")
+} 否则如果 年龄 > 6 {
+    打印("小学生")
+} 否则 {
+    打印("小朋友")
+}</pre>
+    </section>
+    <section>
+      <h3>循环</h3>
+      <pre class="doc">循环 i 从 1 到 101 { 打印(i) }     循环 i 从 10 到 0 步长 -2 { 打印(i) }
+循环 名字 遍历 名单 { 打印(名字) }   当 计数 < 5 { 计数 = 计数 + 1 }</pre>
+    </section>
+    <section>
+      <h3>函数</h3>
+      <pre class="doc">函数 面积(长, 宽) {
+    返回 长 * 宽
+}
+打印(面积(3, 4))</pre>
+    </section>
+    <section>
+      <h3>列表</h3>
+      <pre class="doc">设 成绩 = [88, 95, 72]
+设 名单: 文本 = []      # 空列表建议声明里面装什么
+追加(成绩, 100)
+排序(成绩)              打印(成绩[0])      打印(成绩[0:2])</pre>
+    </section>
+    <section>
+      <h3>关键字速查</h3>
+      <div class="kw-grid">
+        <div><b>设</b> 定义变量</div><div><b>如果 / 否则如果 / 否则</b> 分支</div>
+        <div><b>当</b> 条件循环</div><div><b>循环 … 从 … 到 …</b> 计数循环</div>
+        <div><b>循环 … 遍历 …</b> 逐个取出</div><div><b>函数 / 返回</b> 定义与返回</div>
+        <div><b>跳出 / 继续</b> 中断 / 下一轮</div><div><b>真 / 假 / 空</b> 字面值</div>
+        <div><b>且 / 或 / 非</b> 逻辑</div><div><b>全局 设</b> 声明全局变量</div>
+      </div>
+    </section>
+    <section>
+      <h3>内置函数</h3>
+      <table class="doc-table" id="builtin-table"><tbody></tbody></table>
+    </section>
+  </div>
+</aside>
+
+<input type="file" id="file-input" accept=".zy,.txt" hidden>
+<div class="toast" id="toast" hidden></div>
+
+<script src="app.js"></script>
+</body>
+</html>

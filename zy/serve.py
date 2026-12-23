@@ -1,0 +1,389 @@
+# -*- coding: utf-8 -*-
+"""中言工坊的本地服务：给图形界面提供运行、检查、编译、看代码的接口。
+
+设计要点：
+* 只用 Python 标准库，不装任何东西就能跑
+* 默认只监听 127.0.0.1，别人连不上
+* 构建出来的可执行文件通过一次性令牌下载，路径不外泄
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import platform
+import secrets
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from . import builtins as zy_builtins
+from .driver import VERSION, analyze
+from .errors import ZyError
+from .interp import Interpreter
+
+def _base_dir():
+    """源码运行时是项目根目录；被 PyInstaller 打包后是解包目录（资源在里面），
+    而“构建结果”要放到 exe 旁边，用户在资源管理器里才好找。"""
+    if getattr(sys, "frozen", False):
+        return getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(sys.executable)))
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _exe_dir():
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return _base_dir()
+
+
+BASE_DIR = _base_dir()
+IDE_DIR = os.path.join(BASE_DIR, "ide")
+EXAMPLES_DIR = os.path.join(BASE_DIR, "examples")
+
+DOWNLOADS = {}
+BUILD_DIR = None
+
+
+def output_dir():
+    """构建产物放哪：优先放在程序旁边的“构建结果”，不可写就用临时目录。"""
+    global BUILD_DIR
+    if BUILD_DIR:
+        return BUILD_DIR
+    candidates = [os.path.join(_exe_dir(), "构建结果"),
+                  os.path.join(os.path.expanduser("~"), "中言构建结果")]
+    for path in candidates:
+        try:
+            os.makedirs(path, exist_ok=True)
+            probe = os.path.join(path, ".write_test")
+            with open(probe, "w", encoding="utf-8") as f:
+                f.write("ok")
+            os.remove(probe)
+            BUILD_DIR = path
+            return path
+        except Exception:
+            continue
+    import tempfile
+    BUILD_DIR = tempfile.mkdtemp(prefix="zy_build_")
+    return BUILD_DIR
+
+
+def find_cc():
+    from .cli import find_cc as _find
+    return _find("native")
+
+
+def err_payload(e: ZyError):
+    return e.to_dict()
+
+
+def handle_run(payload):
+    code = payload.get("code", "")
+    inputs = payload.get("inputs") or []
+    buf = io.StringIO()
+    t0 = time.time()
+    try:
+        program = analyze(code)[0]
+        interp = Interpreter(program, code, inputs=inputs, out=buf, max_steps=40_000_000)
+        interp.run()
+    except ZyError as e:
+        return {"ok": False, "output": buf.getvalue(), "error": err_payload(e),
+                "ms": int((time.time() - t0) * 1000)}
+    except SystemExit as ex:
+        return {"ok": True, "output": buf.getvalue(), "ms": int((time.time() - t0) * 1000),
+                "note": f"程序以退出码 {ex.code} 结束"}
+    except RecursionError:
+        return {"ok": False, "output": buf.getvalue(),
+                "error": {"stage": "运行", "line": 0, "col": 0,
+                          "message": "函数调用层数太多（递归没有出口？）", "hint": ""},
+                "ms": int((time.time() - t0) * 1000)}
+    return {"ok": True, "output": buf.getvalue(), "ms": int((time.time() - t0) * 1000)}
+
+
+def handle_check(payload):
+    code = payload.get("code", "")
+    try:
+        program, result = analyze(code)
+    except ZyError as e:
+        return {"ok": False, "error": err_payload(e)}
+    funcs = "、".join(f"{n}({', '.join(s.params)})" for n, s in result.sigs.items())
+    info = f"检查通过：{len(program.body)} 条顶层语句"
+    if funcs:
+        info += f" · 函数：{funcs}"
+    return {"ok": True, "info": info}
+
+
+def handle_emit(payload):
+    code = payload.get("code", "")
+    kind = payload.get("kind", "c")
+    try:
+        if kind == "asm":
+            from .asmgen import AsmGenerator
+            program, result = analyze(code)
+            text = AsmGenerator(program, result, code).generate()
+        else:
+            from .cgen import CCGenerator
+            program, result = analyze(code)
+            text = CCGenerator(program, result, code).generate()
+    except ZyError as e:
+        return {"ok": False, "error": err_payload(e)}
+    return {"ok": True, "text": text}
+
+
+def handle_build(payload):
+    code = payload.get("code", "")
+    name = (payload.get("name") or "程序").strip() or "程序"
+    name = "".join(c for c in name if c not in '\\/:*?"<>|')
+    backend = payload.get("backend", "c")
+    t0 = time.time()
+    try:
+        if backend == "asm":
+            from .asmgen import AsmGenerator
+            program, result = analyze(code)
+            text = AsmGenerator(program, result, code).generate()
+        else:
+            from .cgen import CCGenerator
+            program, result = analyze(code)
+            text = CCGenerator(program, result, code).generate()
+    except ZyError as e:
+        return {"ok": False, "error": err_payload(e), "log": ""}
+
+    out_dir = output_dir()
+    is_win = os.name == "nt"
+    exe_name = name + (".exe" if is_win else "")
+    exe_path = os.path.join(out_dir, exe_name)
+
+    cc = find_cc()
+    if not cc:
+        return {"ok": False, "log": "没有找到 C 编译器（gcc）",
+                "error": {"stage": "编译", "line": 0, "col": 0,
+                          "message": "这台电脑上没有找到 gcc，暂时无法生成可执行文件",
+                          "hint": "装一个 gcc 即可：Windows 用 MSYS2 或 winlibs 的 mingw-w64；"
+                                  "装好后重开中言工坊。程序“运行”按钮不依赖 gcc，可以照常用。"}}
+
+    work = os.path.join(out_dir, "_中间文件")
+    os.makedirs(work, exist_ok=True)
+    src = os.path.join(work, name + (".c" if backend == "c" else ".s"))
+    with open(src, "w", encoding="utf-8") as f:
+        f.write(text)
+    cmd = [cc, src, "-O2", "-o", exe_path, "-lm",
+           "-finput-charset=UTF-8", "-fexec-charset=UTF-8"]
+    if backend == "asm" and not is_win:
+        cmd.append("-no-pie")
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        log = (proc.stderr or proc.stdout or "")[:4000]
+        return {"ok": False, "log": log,
+                "error": {"stage": "编译", "line": 0, "col": 0,
+                          "message": "C 编译器报错了（这属于中言编译器的问题，请把这段日志反馈）",
+                          "hint": log.splitlines()[0] if log else ""}}
+    size = os.path.getsize(exe_path)
+    token = secrets.token_urlsafe(12)
+    DOWNLOADS[token] = exe_path
+    size_text = f"{size / 1024:.0f} KB" if size < 1024 * 1024 else f"{size / 1048576:.1f} MB"
+    return {"ok": True, "file": exe_name, "size": size_text,
+            "ms": int((time.time() - t0) * 1000),
+            "url": f"/download/{token}", "path": exe_path}
+
+
+def handle_examples(_payload=None):
+    items = []
+    if os.path.isdir(EXAMPLES_DIR):
+        for name in sorted(os.listdir(EXAMPLES_DIR)):
+            if name.endswith(".zy"):
+                try:
+                    with open(os.path.join(EXAMPLES_DIR, name), "r", encoding="utf-8") as f:
+                        items.append({"name": name, "code": f.read()})
+                except OSError:
+                    pass
+    return {"items": items}
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "ZhongYan/" + VERSION
+
+    def log_message(self, fmt, *args):
+        pass   # 安静一点
+
+    # ---------- 响应工具 ----------
+    def send_json(self, data, code=200):
+        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_file(self, path, ctype="application/octet-stream", download=None):
+        try:
+            with open(path, "rb") as f:
+                body = f.read()
+        except OSError:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        if download:
+            from urllib.parse import quote
+            self.send_header("Content-Disposition",
+                             f"attachment; filename*=UTF-8''{quote(download)}")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def read_json(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if not length:
+            return {}
+        try:
+            return json.loads(self.rfile.read(length).decode("utf-8"))
+        except Exception:
+            return {}
+
+    # ---------- 路由 ----------
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        if path in ("/", "/index.html"):
+            return self.send_file(os.path.join(IDE_DIR, "index.html"), "text/html; charset=utf-8")
+        if path == "/app.css":
+            return self.send_file(os.path.join(IDE_DIR, "app.css"), "text/css; charset=utf-8")
+        if path == "/app.js":
+            return self.send_file(os.path.join(IDE_DIR, "app.js"), "application/javascript; charset=utf-8")
+        if path == "/api/info":
+            return self.send_json({
+                "version": VERSION,
+                "platform": platform.platform(),
+                "cc": find_cc() or "",
+                "python": sys.version.split()[0],
+            })
+        if path == "/api/examples":
+            return self.send_json(handle_examples())
+        if path == "/api/builtins":
+            return self.send_json({"items": zy_builtins.catalog()})
+        if path.startswith("/download/"):
+            token = path[len("/download/"):]
+            target = DOWNLOADS.get(token)
+            if not target or not os.path.exists(target):
+                self.send_error(404)
+                return
+            return self.send_file(target, download=os.path.basename(target))
+        self.send_error(404)
+
+    def do_POST(self):
+        path = self.path.split("?")[0]
+        payload = self.read_json()
+        routes = {
+            "/api/run": handle_run,
+            "/api/check": handle_check,
+            "/api/build": handle_build,
+            "/api/emit": handle_emit,
+        }
+        fn = routes.get(path)
+        if not fn:
+            self.send_error(404)
+            return
+        try:
+            result = fn(payload)
+        except Exception as e:      # 兜底，别让界面白屏
+            import traceback
+            traceback.print_exc()
+            result = {"ok": False, "error": {"stage": "内部", "line": 0, "col": 0,
+                                             "message": f"中言工坊内部出错：{e}", "hint": ""}}
+        self.send_json(result)
+
+
+def pick_port(start=8721, tries=30):
+    import socket
+    for port in range(start, start + tries):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                s.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                continue
+    return 0
+
+
+def main(argv=None):
+    argv = list(argv or [])
+    no_browser = "--no-browser" in argv
+    port = pick_port()
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    url = f"http://127.0.0.1:{port}/"
+    print(f"中言工坊已启动：{url}")
+    print("按 Ctrl+C 可以关闭服务。")
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+
+    opened = False
+    if not no_browser:
+        # 有 pywebview 就用原生窗口，否则用浏览器（Chrome/Edge 的应用窗口模式更像桌面程序）
+        try:
+            import webview  # type: ignore
+            webview.create_window("中言工坊", url, width=1280, height=840,
+                                  min_size=(900, 600), background_color="#0d1016")
+            webview.start()
+            opened = True
+        except Exception:
+            opened = False
+        if not opened:
+            opened = open_app_window(url)
+
+    if not opened:
+        try:
+            while True:
+                time.sleep(1)
+        except KeyboardInterrupt:
+            pass
+    try:
+        httpd.shutdown()
+    except Exception:
+        pass
+    return 0
+
+
+def open_app_window(url):
+    """尽量开一个“像桌面程序”的窗口：优先 Chrome/Edge 的 --app 模式。"""
+    import shutil as sh
+    candidates = []
+    system = platform.system()
+    if system == "Windows":
+        for base in (os.environ.get("PROGRAMFILES", ""),
+                     os.environ.get("PROGRAMFILES(X86)", ""),
+                     os.environ.get("LOCALAPPDATA", "")):
+            if not base:
+                continue
+            for rel in (r"Google\Chrome\Application\chrome.exe",
+                        r"Microsoft\Edge\Application\msedge.exe"):
+                candidates.append(os.path.join(base, rel))
+    elif system == "Darwin":
+        candidates += ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                       "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"]
+    else:
+        for name in ("google-chrome", "chromium", "chromium-browser", "microsoft-edge"):
+            path = sh.which(name)
+            if path:
+                candidates.append(path)
+    for exe in candidates:
+        if exe and os.path.exists(exe) or (exe and sh.which(exe)):
+            try:
+                subprocess.Popen([exe, f"--app={url}", "--window-size=1280,860"],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return True
+            except Exception:
+                continue
+    try:
+        webbrowser.open(url)
+        return True
+    except Exception:
+        return False
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
