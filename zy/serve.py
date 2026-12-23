@@ -77,6 +77,11 @@ def find_cc():
     return _find("native")
 
 
+def cc_extra_flags(cc):
+    from .cli import cc_extra_flags as _flags
+    return _flags(cc)
+
+
 def err_payload(e: ZyError):
     return e.to_dict()
 
@@ -159,19 +164,18 @@ def handle_build(payload):
 
     cc = find_cc()
     if not cc:
-        return {"ok": False, "log": "没有找到 C 编译器（gcc）",
+        return {"ok": False, "log": "没有找到 C 编译器",
                 "error": {"stage": "编译", "line": 0, "col": 0,
-                          "message": "这台电脑上没有找到 gcc，暂时无法生成可执行文件",
-                          "hint": "装一个 gcc 即可：Windows 用 MSYS2 或 winlibs 的 mingw-w64；"
-                                  "装好后重开中言工坊。程序“运行”按钮不依赖 gcc，可以照常用。"}}
+                          "message": "这台电脑上没有找到 C 编译器，暂时无法生成可执行文件",
+                          "hint": "把 MinGW（winlibs 的 mingw-w64）解压到程序旁边的“工具”文件夹，"
+                                  "重新打开中言工坊就能用；程序“运行”按钮不依赖编译器，可以照常用。"}}
 
     work = os.path.join(out_dir, "_中间文件")
     os.makedirs(work, exist_ok=True)
     src = os.path.join(work, name + (".c" if backend == "c" else ".s"))
     with open(src, "w", encoding="utf-8") as f:
         f.write(text)
-    cmd = [cc, src, "-O2", "-o", exe_path, "-lm",
-           "-finput-charset=UTF-8", "-fexec-charset=UTF-8"]
+    cmd = [cc, src, "-O2", "-o", exe_path] + cc_extra_flags(cc)
     if backend == "asm" and not is_win:
         cmd.append("-no-pie")
     proc = subprocess.run(cmd, capture_output=True, text=True)
@@ -310,10 +314,34 @@ def pick_port(start=8721, tries=30):
     return 0
 
 
+def wait_until_interrupt():
+    """服务窗口开在浏览器里时，主线程就在这里陪着，直到用户关掉程序。"""
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
+
+
+def notify(win_title, text):
+    """没有控制台（pythonw / 打包 exe）时，用系统弹窗告诉用户出了什么事。"""
+    if os.name == "nt":
+        try:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None, text, win_title, 0x40)
+            return
+        except Exception:
+            pass
+    print(text)
+
+
 def main(argv=None):
     argv = list(argv or [])
     no_browser = "--no-browser" in argv
     port = pick_port()
+    if not port:
+        notify("中言工坊", "端口都被占用了（8721 往后试了 30 个），请关掉一些程序再试。")
+        return 1
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     url = f"http://127.0.0.1:{port}/"
     print(f"中言工坊已启动：{url}")
@@ -321,26 +349,43 @@ def main(argv=None):
     t = threading.Thread(target=httpd.serve_forever, daemon=True)
     t.start()
 
-    opened = False
-    if not no_browser:
-        # 有 pywebview 就用原生窗口，否则用浏览器（Chrome/Edge 的应用窗口模式更像桌面程序）
+    if no_browser:
+        wait_until_interrupt()
+    else:
+        # 1) 有 pywebview 就用原生窗口（最像桌面程序）
+        webview_ok = False
         try:
             import webview  # type: ignore
             webview.create_window("中言工坊", url, width=1280, height=840,
                                   min_size=(900, 600), background_color="#0d1016")
             webview.start()
-            opened = True
+            webview_ok = True
         except Exception:
-            opened = False
-        if not opened:
-            opened = open_app_window(url)
-
-    if not opened:
-        try:
-            while True:
-                time.sleep(1)
-        except KeyboardInterrupt:
-            pass
+            webview_ok = False
+        if not webview_ok:
+            # 2) 用 Chrome / Edge 的应用窗口模式
+            proc = launch_app_window(url)
+            if proc is not None and proc != "tab":
+                code = 0
+                try:
+                    # 窗口开得起来就会一直挂着；几秒内就退了说明启动失败
+                    code = proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.wait()          # 正常：用户关掉窗口，程序跟着退出
+                if code != 0:
+                    try:
+                        webbrowser.open(url)
+                    except Exception:
+                        pass
+                    wait_until_interrupt()
+            else:
+                # 3) 都没有：交给默认浏览器，并告诉用户地址
+                if proc is None:
+                    notify("中言工坊已启动",
+                           "没有找到 Chrome 或 Edge。\n\n"
+                           "请打开浏览器，手动访问：\n" + url + "\n\n"
+                           "（这个窗口可以关掉，程序会继续在后台开着）")
+                wait_until_interrupt()
     try:
         httpd.shutdown()
     except Exception:
@@ -348,8 +393,11 @@ def main(argv=None):
     return 0
 
 
-def open_app_window(url):
-    """尽量开一个“像桌面程序”的窗口：优先 Chrome/Edge 的 --app 模式。"""
+def launch_app_window(url):
+    """尽量开一个“像桌面程序”的窗口：优先 Chrome/Edge 的 --app 模式。
+
+    返回 Popen（关掉窗口就退出）、"tab"（交给默认浏览器）、None（什么都没开成）。
+    """
     import shutil as sh
     candidates = []
     system = platform.system()
@@ -371,18 +419,21 @@ def open_app_window(url):
             if path:
                 candidates.append(path)
     for exe in candidates:
-        if exe and os.path.exists(exe) or (exe and sh.which(exe)):
-            try:
-                subprocess.Popen([exe, f"--app={url}", "--window-size=1280,860"],
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                return True
-            except Exception:
-                continue
+        if not exe:
+            continue
+        if not (os.path.exists(exe) or sh.which(exe)):
+            continue
+        try:
+            return subprocess.Popen([exe, f"--app={url}", "--window-size=1280,860"],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            continue
     try:
-        webbrowser.open(url)
-        return True
+        if webbrowser.open(url):
+            return "tab"
     except Exception:
-        return False
+        pass
+    return None
 
 
 if __name__ == "__main__":

@@ -119,20 +119,46 @@ python -m zy build 你好.zy
 
 ---
 
-## 四、做成一个真正的桌面小程序（打包 exe）
+## 四、Windows 免安装版（已经打好了）
 
-本机没有 Windows 环境也能准备好一切，在 Windows 上跑一次脚本即可：
+`dist/中言工坊-0.9.0-Windows免安装版.zip`（11 MB）解压出来就是完整成品，**不需要装 Python、不需要联网**：
 
-```bat
-build\build_win.bat
+```
+中言工坊-0.9.0-Windows免安装版/
+├── 中言工坊.exe          启动器（239 KB，图标、版本信息都打在里面）
+├── 启动（备用）.bat       exe 被拦时的备用启动方式
+├── 说明.txt              给用户看的说明
+├── 工具/                 放 C 编译器的地方（默认空）
+└── runtime/
+    ├── pythonw.exe       官方嵌入式 Python 3.12（绿色，不写注册表）
+    ├── python312._pth    把 app 目录写进模块搜索路径
+    └── app/              中言的编译器、界面、示例、测试、文档
 ```
 
-它会自动装 PyInstaller，把“中言工坊”打成一个单文件 **`中言工坊.exe`**（带界面、不需要用户再装 Python）。
-Linux 用 `build/build_linux.sh`，产物是 `./zhongyan`。
+双击 `中言工坊.exe` → 拉起 `runtime\pythonw.exe` 跑 `runtime\app\zhongyan.py` → 在 Chrome / Edge 的应用窗口里开出界面。
 
-> 打包后的 exe 会把“构建结果”放在 exe 旁边的 `构建结果` 文件夹里，编译出来的程序就在那儿。
+**它是怎么在没有 Windows 的机器上编出来的**：启动器 `build/launcher_win.c` 是一个只有 200 多行的 Win32 程序（`CreateProcessW` + `CREATE_NO_WINDOW`），
+用 Zig 自带的 MinGW 兼容 SDK 交叉编译成 PE32+：
 
----
+```bash
+zig rc build/app.rc app.res                     # 图标 + 版本信息
+zig cc -target x86_64-windows-gnu -O2 \
+       -Wl,--subsystem,windows \
+       build/launcher_win.c app.res -o 中言工坊.exe
+```
+
+整包一键重打（需要 `zig` 与 `python-3.12.x-embed-amd64.zip`）：
+
+```bash
+ZIG=/path/to/zig PYEMBED=~/py-embed.zip ./build/make_win_bundle.sh
+```
+
+> 不用 PyInstaller：它不能交叉编译 Windows 程序，且单文件包每次启动都要解压到临时目录。
+> 现在的做法是「原生启动器 + 嵌入式 Python」，冷启动更快，用户机器上零依赖。
+
+**关于 C 编译器**：`运行` / `检查` / `看代码` 都不需要编译器；只有把程序**编译成 exe** 才需要。
+把 winlibs 的 `mingw64` 文件夹丢进 `工具/` 就能用（`find_cc()` 会自动找到它，见 `zy/cli.py`），
+找不到时界面会给出中文提示，而不是一句 `FileNotFoundError`。
 
 ## 五、中言工坊 界面速览
 

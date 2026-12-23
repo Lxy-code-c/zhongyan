@@ -40,21 +40,84 @@ USAGE = """中言 zyc 命令行  v{ver}
 """.format(ver=VERSION)
 
 
-def find_cc(target="native"):
-    if target == "win":
-        for name in ("x86_64-w64-mingw32-gcc", "i686-w64-mingw32-gcc"):
-            path = shutil.which(name)
-            if path:
-                return path
-        return None
+def app_dir():
+    """中言程序自己所在目录（免安装版里就是 runtime/app）。"""
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def tool_dirs():
+    """随包附带的工具目录：把编译器丢进这里，不用改任何设置就能被找到。"""
+    base = app_dir()
+    return [os.path.join(base, "工具"), os.path.join(base, "tools")]
+
+
+def scan_tool_dir(names, max_depth=3):
+    exts = ("", ".exe") if os.name == "nt" else ("",)
+    for root in tool_dirs():
+        if not os.path.isdir(root):
+            continue
+        for dirpath, dirnames, _files in os.walk(root):
+            if dirpath[len(root):].count(os.sep) >= max_depth:
+                dirnames[:] = []
+                continue
+            for name in names:
+                for ext in exts:
+                    cand = os.path.join(dirpath, name + ext)
+                    if os.path.isfile(cand):
+                        return cand
+    return None
+
+
+def find_cc(target="native", allow_tcc=True):
+    """找一个能用的 C 编译器。
+
+    查找顺序：环境变量 ZY_CC → PATH → 程序旁边的“工具”文件夹 → Windows 常见安装位置。
+    这样免安装版用户只要把 mingw 解压进“工具”文件夹，什么都不用配。
+    """
     env = os.environ.get("ZY_CC")
-    if env and shutil.which(env):
-        return shutil.which(env)
-    for name in ("gcc", "clang", "cc"):
+    if env:
+        hit = shutil.which(env) or (env if os.path.isfile(env) else None)
+        if hit:
+            return hit
+
+    if target == "win":
+        names = ("x86_64-w64-mingw32-gcc", "i686-w64-mingw32-gcc", "x86_64-w64-mingw32-clang")
+    else:
+        names = ("gcc", "clang", "cc") + (("tcc",) if allow_tcc else ())
+
+    for name in names:
         path = shutil.which(name)
         if path:
             return path
+
+    hit = scan_tool_dir(names)
+    if hit:
+        return hit
+
+    if os.name == "nt" and target != "win":
+        guesses = [
+            r"C:\msys64\mingw64\bin\gcc.exe",
+            r"C:\msys64\ucrt64\bin\gcc.exe",
+            r"C:\mingw64\bin\gcc.exe",
+            r"C:\mingw32\bin\gcc.exe",
+            r"C:\TDM-GCC-64\bin\gcc.exe",
+            r"C:\Program Files\mingw64\bin\gcc.exe",
+            r"C:\Program Files\LLVM\bin\clang.exe",
+        ]
+        for path in guesses:
+            if os.path.isfile(path):
+                return path
     return None
+
+
+def cc_extra_flags(cc):
+    """不同编译器吃的参数不一样：tcc 认得少，clang/msvc 不认 gcc 的字符集参数。"""
+    base = os.path.basename(cc).lower()
+    if "tcc" in base:
+        return []
+    if "clang" in base or "clang-cl" in base:
+        return []
+    return ["-lm", "-finput-charset=UTF-8", "-fexec-charset=UTF-8"]
 
 
 def compile_c_file(c_source, out_path, target="native", keep=False, c_path=None):
@@ -63,15 +126,15 @@ def compile_c_file(c_source, out_path, target="native", keep=False, c_path=None)
         need = "mingw-w64（x86_64-w64-mingw32-gcc）" if target == "win" else "gcc 或 clang"
         raise ZyError(f"找不到 C 编译器，无法生成可执行文件（需要 {need}）",
                       stage="编译",
-                      hint="安装 gcc 后重试；也可以先用 zyc run 解释运行")
+                      hint="把 MinGW 解压到程序旁边的“工具”文件夹即可自动识别；"
+                           "也可以先用 zyc run 解释运行")
     tmp_dir = None
     if c_path is None:
         tmp_dir = tempfile.mkdtemp(prefix="zy_")
         c_path = os.path.join(tmp_dir, "main.c")
     with open(c_path, "w", encoding="utf-8") as f:
         f.write(c_source)
-    cmd = [cc, c_path, "-O2", "-o", out_path, "-lm",
-           "-finput-charset=UTF-8", "-fexec-charset=UTF-8"]
+    cmd = [cc, c_path, "-O2", "-o", out_path] + cc_extra_flags(cc)
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:
         msg = (proc.stderr or proc.stdout or "").strip()
@@ -83,7 +146,7 @@ def compile_c_file(c_source, out_path, target="native", keep=False, c_path=None)
 
 
 def compile_asm_file(asm_source, out_path, target="native", keep=False):
-    cc = find_cc(target)
+    cc = find_cc(target, allow_tcc=False)
     if not cc:
         raise ZyError("找不到 C 编译器（汇编后端需要 gcc 来汇编与链接）", stage="编译")
     tmp_dir = tempfile.mkdtemp(prefix="zy_asm_")

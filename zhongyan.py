@@ -20,6 +20,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+NO_CONSOLE = sys.stdout is None or sys.stderr is None
+
 
 def log_path():
     """打包成 exe（无控制台）时，出错信息写进这个文件，方便排查。"""
@@ -35,6 +37,13 @@ def fail(msg):
             f.write(msg + "\n")
     except Exception:
         pass
+    # 用 pythonw 启动时没有任何控制台，出错必须弹个窗，不能让用户对着空气发呆
+    if NO_CONSOLE and os.name == "nt":
+        try:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None, msg[:1200], "中言工坊 启动失败", 0x10)
+        except Exception:
+            pass
 
 
 def ensure_streams():
