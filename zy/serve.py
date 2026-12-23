@@ -258,6 +258,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_file(os.path.join(IDE_DIR, "app.css"), "text/css; charset=utf-8")
         if path == "/app.js":
             return self.send_file(os.path.join(IDE_DIR, "app.js"), "application/javascript; charset=utf-8")
+        if path == "/api/ping":
+            return self.send_json({"ok": True, "app": "zhongyan"})
         if path == "/api/info":
             return self.send_json({
                 "version": VERSION,
@@ -335,9 +337,48 @@ def notify(win_title, text):
     print(text)
 
 
+def lock_path():
+    import tempfile
+    return os.path.join(tempfile.gettempdir(), "zhongyan-ide.port")
+
+
+def running_port():
+    """上一次启动的中言工坊还活着吗？活着就把端口号返回去。"""
+    path = lock_path()
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            port = int(f.read().strip())
+    except Exception:
+        return 0
+    import socket
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.6) as s:
+            s.sendall(b"GET /api/ping HTTP/1.0\r\n\r\n")
+            data = s.recv(64)
+        if b"200" in data.split(b"\r\n")[0]:
+            return port
+    except Exception:
+        pass
+    return 0
+
+
 def main(argv=None):
     argv = list(argv or [])
     no_browser = "--no-browser" in argv
+
+    # 已经开着一个了？那就不再起第二个，直接把那个窗口叫到前面来
+    old_port = running_port()
+    if old_port and not no_browser:
+        url = f"http://127.0.0.1:{old_port}/"
+        print(f"中言工坊已经在运行：{url}")
+        proc = launch_app_window(url)
+        if proc is not None and proc != "tab":
+            try:
+                proc.wait()
+            except Exception:
+                pass
+        return 0
+
     port = pick_port()
     if not port:
         notify("中言工坊", "端口都被占用了（8721 往后试了 30 个），请关掉一些程序再试。")
@@ -346,6 +387,11 @@ def main(argv=None):
     url = f"http://127.0.0.1:{port}/"
     print(f"中言工坊已启动：{url}")
     print("按 Ctrl+C 可以关闭服务。")
+    try:
+        with open(lock_path(), "w", encoding="utf-8") as f:
+            f.write(str(port))
+    except Exception:
+        pass
     t = threading.Thread(target=httpd.serve_forever, daemon=True)
     t.start()
 
@@ -388,6 +434,13 @@ def main(argv=None):
                 wait_until_interrupt()
     try:
         httpd.shutdown()
+    except Exception:
+        pass
+    try:
+        with open(lock_path(), "r", encoding="utf-8") as f:
+            mine = f.read().strip() == str(port)
+        if mine:
+            os.remove(lock_path())
     except Exception:
         pass
     return 0

@@ -228,8 +228,13 @@ static double zy_div(double a, double b) {
 }
 
 static zy_int zy_mod_int(zy_int a, zy_int b) {
+    zy_int r;
     if (b == 0) zy_panic("不能对 0 取余");
-    return a % b;
+    /* 和解释器保持一致：余数符号跟着“除数”走（数学上的余数），
+       而不是 C 的“跟着被除数走”。-7 % 3 得 2，不是 -1。 */
+    r = a % b;
+    if (r != 0 && ((r < 0) != (b < 0))) r += b;
+    return r;
 }
 
 static zy_int zy_ipow(zy_int base, zy_int exp) {

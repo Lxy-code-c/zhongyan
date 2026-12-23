@@ -147,11 +147,16 @@ class CCGenerator:
             return f"zy_fmt_num({code})"
         if self.elem_ty(ty) is not None:
             return f"zy_list_text({code})"
+        if ty in ("空", "任意", None):
+            # 解释器把“空”打印成“空”，C 后端必须一样
+            return 'zy_str_dup("空")'
         self.fail("这个值没法变成文本", node,
                   "打印/拼接只支持 整数、小数、文本、布尔、列表")
 
     def truth(self, node):
         ty = self.ty(node)
+        if ty in ("空", None):
+            return "0"          # 空值当条件，永远是假（和解释器一致）
         code = self.expr(node)
         if ty == "文本":
             return f"({code} != NULL && {code}[0] != 0)"
@@ -724,6 +729,7 @@ class CCGenerator:
         # main 里的语句（顶层的 设 是全局变量，初始化写在 main 开头）
         self.scopes = [{}]
         self.block_depth = 0
+        self.at_file_scope = True      # 生成函数体时被置成 False 了，这里必须还原
         self.indent = 1
         for node in self.program.body:
             if isinstance(node, ast.FuncDecl):
