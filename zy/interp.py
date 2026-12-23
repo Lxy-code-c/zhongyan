@@ -48,7 +48,12 @@ def 转文本(v):
     if isinstance(v, bool):
         return "真" if v else "假"
     if isinstance(v, int):
-        return str(v)
+        try:
+            return str(v)
+        except ValueError:
+            # 整数位数超过 Python 的转换上限（默认 4300 位），别让整个程序带 traceback 崩掉
+            raise RunError("这个整数太大了，转成文字会超过 Python 的上限",
+                           0, 0, hint="多半是幂运算或连乘把数做得太大，先取模或者把规模降下来")
     if isinstance(v, float):
         if v != v:
             return "非数"
@@ -382,6 +387,14 @@ class Interpreter:
                     return left % right
                 return math.fmod(left, right)
             if op == "^":
+                if isinstance(left, int) and isinstance(right, int) and not isinstance(left, bool) \
+                        and right > 0 and abs(left) > 1:
+                    # 先估位数：2^10亿 这种会直接把内存吃光，提前拦住
+                    bits = right * math.log2(abs(left))
+                    if bits > 4_000_000:
+                        raise RunError(f"幂运算结果太大（约 {bits / 1e6:.1f} 百万位二进制）",
+                                       node.line, node.col,
+                                       "先取模（用 % 取模后的快速幂）或者把指数降下来")
                 try:
                     result = left ** right
                 except (OverflowError, ZeroDivisionError):
