@@ -293,6 +293,14 @@ def cmd_ide(args):
 
 
 def main(argv=None):
+    try:
+        return _dispatch(argv)
+    except RecursionError:
+        print("代码嵌套得太深了（括号或表达式套了几千层），先拆开再跑。", file=sys.stderr)
+        return 1
+
+
+def _dispatch(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] in ("-h", "--help", "help", "帮助"):
         print(USAGE)
