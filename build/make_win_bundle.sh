@@ -12,14 +12,18 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(dirname "$HERE")"
 ZIG="${ZIG:-zig}"
 PYEMBED="${PYEMBED:?请设置 PYEMBED 指向 python-3.12.x-embed-amd64.zip}"
-VER="0.9.1"
+# 版本号不再手写：直接读 zy/driver.py 里的 VERSION，避免改了代码忘了改这里
+VER="$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' "$ROOT/zy/driver.py" | head -1)"
+[ -n "$VER" ] || { echo "读不到 zy/driver.py 里的 VERSION"; exit 1; }
 NAME="中言工坊-${VER}-Windows免安装版"
 OUT="$ROOT/dist/$NAME"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 echo "== 1/6 交叉编译启动器（图标 + 版本信息一起打进去）=="
-"$ZIG" rc "$HERE/app.rc" "$WORK/app.res"
+# 注意 -- ：zig 会把以 / 开头的参数当成 Windows 风格选项，
+# 绝对路径不隔一个 -- 就会被吃成选项，rc 直接打 Usage 退出
+"$ZIG" rc -- "$HERE/app.rc" "$WORK/app.res"
 "$ZIG" cc -target x86_64-windows-gnu -O2 -Wl,--subsystem,windows \
     "$HERE/launcher_win.c" "$WORK/app.res" -o "$WORK/中言工坊.exe"
 
