@@ -669,6 +669,24 @@ def run_guard_cases():
     check_true("MAX_TEXT 合理", isinstance(MAX_TEXT, int) and MAX_TEXT >= 1024 * 1024,
                str(MAX_TEXT))
 
+    # 整数超出 64 位范围要报错，不能一边给 2^63 一边回绕成负数
+    try:
+        run_source('设 大 = 9223372036854775807\n打印(大 + 1)')
+    except ZyError as e:
+        check_true("整数上溢被拦下", "整数超出范围" in e.message, e.message)
+    else:
+        bad("整数上溢被拦下", "本该报错，却算出了结果")
+
+    try:
+        run_source('设 小 = -9223372036854775807 - 1\n打印(小 - 1)')
+    except ZyError as e:
+        check_true("整数下溢被拦下", "整数超出范围" in e.message, e.message)
+    else:
+        bad("整数下溢被拦下", "本该报错，却算出了结果")
+
+    out, _ = run_source('打印(9223372036854775807)')
+    check_equal("64 位上限本身能打印", out, "9223372036854775807\n")
+
     # 编译失败时不应该在临时目录留下 zy_* 目录
     import glob
     import tempfile

@@ -266,6 +266,15 @@ class CCGenerator:
 
         a = self.num_operand(node.left, a_double or op == "/")
         b = self.num_operand(node.right, a_double or op == "/")
+        # 整数加减乘用运行时的带溢出版本，超范围时给中文提示，
+        # 不能直接写 a + b：long long 会静默回绕，跟解释器结果对不上
+        if not a_double:
+            if op == "+":
+                return f"zy_add_int({a}, {b})"
+            if op == "-":
+                return f"zy_sub_int({a}, {b})"
+            if op == "*":
+                return f"zy_mul_int({a}, {b})"
         if op == "+":
             return f"({a} + {b})"
         if op == "-":

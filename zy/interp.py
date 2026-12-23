@@ -86,6 +86,8 @@ def 是数值(v):
 # 一次运算能把值放多大：文本拼接、列表合并都按这个上限拦一刀。
 # 不拦的话 “s = s + s” 循环几十次就是把内存直接拉满（2 的 32 次方个字符），
 # 解释器会先被系统 OOM 干掉，用户只看到 IDE 崩了、没有任何提示。
+INT_MIN = -(1 << 63)             # 生成 exe 里整数是 long long，范围要和它对齐
+INT_MAX = (1 << 63) - 1
 MAX_TEXT = 64 * 1024 * 1024      # 单个文本最长 64 M 字符
 MAX_LIST = 8 * 1024 * 1024       # 单个列表最多 8 M 个元素
 
@@ -122,6 +124,20 @@ class Interpreter:
                            getattr(node, "line", 0), getattr(node, "col", 0),
                            "检查循环条件有没有机会变成假；也可以按“跳出”提前结束",
                            snippet_of(self.source, getattr(node, "line", 0)))
+
+    def check_int(self, value, node):
+        """整数超出 64 位范围就报错。
+
+        不拦的话，解释器（Python 任意精度）会给出 9223372036854775808，
+        而编成的 exe（long long）会静默回绕成负数——同一个程序两种结果。
+        """
+        if isinstance(value, int) and not isinstance(value, bool):
+            if value < INT_MIN or value > INT_MAX:
+                raise RunError("整数超出范围（-9223372036854775808 ~ 9223372036854775807）",
+                               getattr(node, "line", 0), getattr(node, "col", 0),
+                               "中言的整数是 64 位的，算这么大的数请改用小数，或者先约分/取模",
+                               snippet_of(self.source, getattr(node, "line", 0)))
+        return value
 
     # ---------- 运行 ----------
     def run(self):
@@ -385,13 +401,13 @@ class Interpreter:
                                    snippet_of(self.source, getattr(node, "line", 0)))
                 return left + right
             self.need_number(left, right, node)
-            return left + right
+            return self.check_int(left + right, node)
         if op in ("-", "*", "/", "%", "^"):
             self.need_number(left, right, node, op)
             if op == "-":
-                return left - right
+                return self.check_int(left - right, node)
             if op == "*":
-                return left * right
+                return self.check_int(left * right, node)
             if op == "/":
                 if right == 0:
                     raise RunError("不能除以 0", node.line, node.col,

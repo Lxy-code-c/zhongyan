@@ -15,11 +15,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "中言项目"
             VALUE "FileDescription", "中言工坊 —— 中文编程学习工具"
-            VALUE "FileVersion", "0.9.3"
+            VALUE "FileVersion", "0.9.4"
             VALUE "InternalName", "zhongyan"
             VALUE "OriginalFilename", "中言工坊.exe"
             VALUE "ProductName", "中言工坊"
-            VALUE "ProductVersion", "0.9.3"
+            VALUE "ProductVersion", "0.9.4"
             VALUE "LegalCopyright", "MIT License"
         END
     END

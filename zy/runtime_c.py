@@ -227,6 +227,28 @@ static double zy_div(double a, double b) {
     return a / b;
 }
 
+/* 整数加/减/乘走带溢出的版本：C 的 long long 溢出是未定义行为，
+   实际会静默回绕，而解释器用的是任意精度整数——不拦就会出现
+   “运行按钮给出 9223372036854775808、编译成 exe 却打印负数”的分歧。
+   这里统一在溢出时给中文提示，和解释器保持同一句话。 */
+static zy_int zy_add_int(zy_int a, zy_int b) {
+    zy_int r;
+    if (__builtin_add_overflow(a, b, &r)) zy_panic("整数超出范围（-9223372036854775808 ~ 9223372036854775807）");
+    return r;
+}
+
+static zy_int zy_sub_int(zy_int a, zy_int b) {
+    zy_int r;
+    if (__builtin_sub_overflow(a, b, &r)) zy_panic("整数超出范围（-9223372036854775808 ~ 9223372036854775807）");
+    return r;
+}
+
+static zy_int zy_mul_int(zy_int a, zy_int b) {
+    zy_int r;
+    if (__builtin_mul_overflow(a, b, &r)) zy_panic("整数超出范围（-9223372036854775808 ~ 9223372036854775807）");
+    return r;
+}
+
 static zy_int zy_mod_int(zy_int a, zy_int b) {
     zy_int r;
     if (b == 0) zy_panic("不能对 0 取余");
