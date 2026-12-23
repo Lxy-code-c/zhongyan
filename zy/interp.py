@@ -83,6 +83,12 @@ def 是数值(v):
     return isinstance(v, (int, float))
 
 
+# 一次运算能把值放多大：文本拼接、列表合并都按这个上限拦一刀。
+# 不拦的话 “s = s + s” 循环几十次就是把内存直接拉满（2 的 32 次方个字符），
+# 解释器会先被系统 OOM 干掉，用户只看到 IDE 崩了、没有任何提示。
+MAX_TEXT = 64 * 1024 * 1024      # 单个文本最长 64 M 字符
+MAX_LIST = 8 * 1024 * 1024       # 单个列表最多 8 M 个元素
+
 _ABSENT = object()   # 用来区分“这个名字本来不存在”和“本来存在但是空”
 
 
@@ -364,8 +370,19 @@ class Interpreter:
 
         if op == "+":
             if isinstance(left, str) or isinstance(right, str):
-                return 转文本(left) + 转文本(right)
+                a, b = 转文本(left), 转文本(right)
+                if len(a) + len(b) > MAX_TEXT:
+                    raise RunError("文本太长了（超过了 64 M 个字符）",
+                                   getattr(node, "line", 0), getattr(node, "col", 0),
+                                   "多半是 s = s + s 这类倍增写法：每轮都会翻倍，二十几轮就把内存用光了",
+                                   snippet_of(self.source, getattr(node, "line", 0)))
+                return a + b
             if isinstance(left, list) and isinstance(right, list):
+                if len(left) + len(right) > MAX_LIST:
+                    raise RunError("列表太长了（超过了 800 万个元素）",
+                                   getattr(node, "line", 0), getattr(node, "col", 0),
+                                   "列表合并或反复追加时注意规模，分段处理更稳",
+                                   snippet_of(self.source, getattr(node, "line", 0)))
                 return left + right
             self.need_number(left, right, node)
             return left + right
@@ -548,6 +565,10 @@ class Interpreter:
             lst = args[0]
             if not isinstance(lst, list):
                 raise RunError("追加() 的第一个参数要是列表", node.line, node.col)
+            if len(lst) >= MAX_LIST:
+                raise RunError("列表太长了（超过了 800 万个元素）", node.line, node.col,
+                               "换成按批处理，或者用多个列表分段装",
+                               snippet_of(self.source, node.line))
             lst.append(args[1])
             return None
         if name == "删除":

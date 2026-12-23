@@ -648,6 +648,40 @@ def compile_and_run(source, inputs=None):
     return run.stdout
 
 
+def run_guard_cases():
+    """文本/列表无限长大与编译临时目录泄漏的回归用例。"""
+    from zy.interp import MAX_TEXT
+
+    # s = s + s 倍增到超过上限要给出中文提示，而不是把内存吃满
+    bomb = '设 s = "ab"\n循环 i 从 1 到 40 {\n s = s + s\n}\n打印(长度(s))'
+    try:
+        run_source(bomb)
+    except ZyError as e:
+        check_true("倍增拼接被拦下", "文本太长" in e.message, e.message)
+    else:
+        bad("倍增拼接被拦下", "本该报错，却跑完了")
+
+    # 正常拼接不受影响
+    out, _ = run_source('设 a = "中言 "\n设 b = "编译器"\n打印(a + b)')
+    check_equal("正常拼接", out, "中言 编译器\n")
+
+    # 上限常量存在且是正整数（防止被改成 0 或 None 之后所有程序都拼不了）
+    check_true("MAX_TEXT 合理", isinstance(MAX_TEXT, int) and MAX_TEXT >= 1024 * 1024,
+               str(MAX_TEXT))
+
+    # 编译失败时不应该在临时目录留下 zy_* 目录
+    import glob
+    import tempfile
+    from zy.cli import compile_c_file
+    before = set(glob.glob(os.path.join(tempfile.gettempdir(), "zy_*")))
+    try:
+        compile_c_file("int main(){ broken", os.path.join(tempfile.gettempdir(), "zy_guard_out"))
+    except ZyError:
+        pass
+    after = set(glob.glob(os.path.join(tempfile.gettempdir(), "zy_*")))
+    check_true("编译失败不留临时目录", len(after - before) == 0, f"多出 {sorted(after - before)}")
+
+
 def main():
     print("=== 1. 语法与语义错误提示 ===")
     for name, src, stage, contains, line in ERRORS:
@@ -690,6 +724,9 @@ def main():
 
     print("=== 5. 汇编后端（x86-64）===")
     run_asm_cases()
+
+    print("=== 6. 资源上限（拼接/追加/临时目录）===")
+    run_guard_cases()
 
     print()
     print("=" * 52)

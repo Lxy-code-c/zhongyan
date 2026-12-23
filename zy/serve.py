@@ -158,6 +158,14 @@ def handle_run(payload):
                 "error": {"stage": "运行", "line": 0, "col": 0,
                           "message": "函数调用层数太多（递归没有出口？）", "hint": ""},
                 "ms": int((time.time() - t0) * 1000)}
+    except MemoryError:
+        # 拼接/追加的上限已经拦掉大部分情况，这里兜住漏网的巨大分配，
+        # 免得整个 IDE 进程被系统直接杀掉、用户只看到窗口消失
+        return {"ok": False, "output": buf.getvalue(),
+                "error": {"stage": "运行", "line": 0, "col": 0,
+                          "message": "内存不够用了，程序要占的空间太大",
+                          "hint": "少用 s = s + s 这类倍增写法，列表不要一次堆几十万条"},
+                "ms": int((time.time() - t0) * 1000)}
     return {"ok": True, "output": buf.getvalue(), "ms": int((time.time() - t0) * 1000)}
 
 

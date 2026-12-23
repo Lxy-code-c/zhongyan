@@ -132,16 +132,19 @@ def compile_c_file(c_source, out_path, target="native", keep=False, c_path=None)
     if c_path is None:
         tmp_dir = tempfile.mkdtemp(prefix="zy_")
         c_path = os.path.join(tmp_dir, "main.c")
-    with open(c_path, "w", encoding="utf-8") as f:
-        f.write(c_source)
-    cmd = [cc, c_path, "-O2", "-o", out_path] + cc_extra_flags(cc)
-    proc = subprocess.run(cmd, capture_output=True, text=True)
-    if proc.returncode != 0:
-        msg = (proc.stderr or proc.stdout or "").strip()
-        raise ZyError("C 编译器报错了（这是中言编译器的内部问题）", stage="编译",
-                      hint=msg[-1500:] if msg else "")
-    if not keep and tmp_dir:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+    try:
+        with open(c_path, "w", encoding="utf-8") as f:
+            f.write(c_source)
+        cmd = [cc, c_path, "-O2", "-o", out_path] + cc_extra_flags(cc)
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.returncode != 0:
+            msg = (proc.stderr or proc.stdout or "").strip()
+            raise ZyError("C 编译器报错了（这是中言编译器的内部问题）", stage="编译",
+                          hint=msg[-1500:] if msg else "")
+    finally:
+        # 编译失败也要清掉临时目录，否则每次失败都在 /tmp 留一份 zy_xxxx
+        if not keep and tmp_dir:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
     return out_path
 
 
@@ -151,18 +154,20 @@ def compile_asm_file(asm_source, out_path, target="native", keep=False):
         raise ZyError("找不到 C 编译器（汇编后端需要 gcc 来汇编与链接）", stage="编译")
     tmp_dir = tempfile.mkdtemp(prefix="zy_asm_")
     s_path = os.path.join(tmp_dir, "main.s")
-    with open(s_path, "w", encoding="utf-8") as f:
-        f.write(asm_source)
-    cmd = [cc, s_path, "-o", out_path, "-lm", "-no-pie"]
-    proc = subprocess.run(cmd, capture_output=True, text=True)
-    if proc.returncode != 0:
-        msg = (proc.stderr or proc.stdout or "").strip()
-        raise ZyError("汇编后端出错（这是中言编译器的内部问题）", stage="编译",
-                      hint=msg[-1500:] if msg else "")
-    if keep:
-        print(f"  保留汇编文件：{s_path}")
-    else:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+    try:
+        with open(s_path, "w", encoding="utf-8") as f:
+            f.write(asm_source)
+        cmd = [cc, s_path, "-o", out_path, "-lm", "-no-pie"]
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.returncode != 0:
+            msg = (proc.stderr or proc.stdout or "").strip()
+            raise ZyError("汇编后端出错（这是中言编译器的内部问题）", stage="编译",
+                          hint=msg[-1500:] if msg else "")
+        if keep:
+            print(f"  保留汇编文件：{s_path}")
+    finally:
+        if not keep:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
     return out_path
 
 

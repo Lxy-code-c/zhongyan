@@ -11,7 +11,7 @@ from .errors import ZyError
 from .interp import Interpreter
 from .parser import parse
 
-VERSION = "0.9.2"
+VERSION = "0.9.3"
 LANG_NAME = "中言"
 SUFFIX = ".zy"
 
@@ -28,7 +28,11 @@ def run_source(source, inputs=None, max_steps=30_000_000):
     program, _ = analyze(source)
     buf = io.StringIO()
     interp = Interpreter(program, source, inputs=inputs, out=buf, max_steps=max_steps)
-    code = interp.run()
+    try:
+        code = interp.run()
+    except MemoryError:
+        raise ZyError("内存不够用了，程序要占的空间太大", stage="运行",
+                      hint="少用 s = s + s 这类倍增写法，列表不要一次堆几十万条")
     return buf.getvalue(), code
 
 
