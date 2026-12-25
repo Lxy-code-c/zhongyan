@@ -386,9 +386,17 @@ class Handler(BaseHTTPRequestHandler):
         if host and host not in hosts:
             return False                     # 防 DNS 重绑定
         origin = (self.headers.get("Origin") or "").strip().lower()
-        if origin and origin != "null":
-            if origin not in {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}:
-                return False                 # 防别的网站跨站调用
+        # Origin: null 是 sandboxed iframe / file:// 之类，一律不放行：
+        # 本机页面自己发的请求一定带得到真实的 http://127.0.0.1:端口。
+        if origin == "null":
+            return False
+        if origin and origin not in {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}:
+            return False                     # 防别的网站跨站调用
+        # 现代浏览器还会带 Sec-Fetch-Site：<img>/<link>/<form> 这类「简单请求」
+        # 不带 Origin，但会老老实实写 cross-site，靠它兜住。
+        sfs = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if sfs == "cross-site":
+            return False
         return True
 
     def reject(self, code, message):
@@ -417,9 +425,10 @@ class Handler(BaseHTTPRequestHandler):
                 touch_heartbeat()
             return self.send_json({"ok": True, "app": "zhongyan", "version": VERSION})
         if path == "/api/close":
-            # 页面关掉时顺手通知一声，服务马上退出，不留后台进程
-            self.send_json({"ok": True})
-            threading.Thread(target=_exit_soon, daemon=True).start()
+            # 只回一句话，不关服务：GET 是最容易被跨站触发的方法
+            # （一张 <img src="http://127.0.0.1:端口/api/close"> 就能发出来，
+            #   而且不带 Origin）。真正关服务只认页面关闭时的 POST sendBeacon。
+            self.send_json({"ok": True, "note": "关闭请用 POST /api/close"})
             return
         if path == "/api/info":
             from .cli import cc_label as _label, cc_version as _ver
