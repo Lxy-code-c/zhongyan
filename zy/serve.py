@@ -51,6 +51,15 @@ BUILD_DIR = None
 
 # ---------- 资源与请求上限（都是给本机“自己人”用的，防的是恶意网页跨站打进来）----------
 MAX_BODY = 8 * 1024 * 1024          # 请求体上限 8 MiB，再大一律 413
+
+# 页面心跳：界面每几秒 ping 一次，用来判断“窗口还开着吗”。
+# 为什么需要它：Windows 上 Edge 已经在运行时，msedge.exe --app=… 会把手柄交给
+# 现有进程然后立刻退出（返回 0）。旧逻辑把“子进程退出”当成“用户关了窗口”，
+# 于是把服务 shutdown 了——用户那边页面刚画出来就是 ERR_CONNECTION_REFUSED。
+_HB = {"first": 0.0, "last": 0.0}
+_HB_LOCK = threading.Lock()
+IDLE_EXIT_SECONDS = int(os.environ.get("ZY_IDLE_EXIT", "120"))   # 这么久没有心跳就认为窗口关了（可用 ZY_IDLE_EXIT 调，测试用）
+FIRST_PING_WAIT = int(os.environ.get("ZY_FIRST_PING_WAIT", "25"))  # 开窗后等这么久还没连上来就兜底换默认浏览器
 MAX_OUTPUT = 8 * 1024 * 1024        # 单次运行输出上限 8 MiB，超出立即中断
 MAX_CONCURRENT_JOBS = 4             # 同时进行的运行/编译任务数上限
 MAX_DOWNLOADS = 20                  # 下载令牌保留个数，超出的丢最早的
@@ -357,7 +366,16 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/app.js":
             return self.send_file(os.path.join(IDE_DIR, "app.js"), "application/javascript; charset=utf-8")
         if path == "/api/ping":
-            return self.send_json({"ok": True, "app": "zhongyan"})
+            # probe=1 是服务自己的连通性自检，不能算“页面还开着”，否则开窗失败时
+            # 兜底逻辑（换默认浏览器）永远不会触发。
+            if "probe=1" not in self.path:
+                touch_heartbeat()
+            return self.send_json({"ok": True, "app": "zhongyan", "version": VERSION})
+        if path == "/api/close":
+            # 页面关掉时顺手通知一声，服务马上退出，不留后台进程
+            self.send_json({"ok": True})
+            threading.Thread(target=_exit_soon, daemon=True).start()
+            return
         if path == "/api/info":
             from .cli import cc_label as _label, cc_version as _ver
             cc = find_cc() or ""
@@ -386,6 +404,13 @@ class Handler(BaseHTTPRequestHandler):
         if not self.guard():
             return self.reject(403, "这个请求不是中言工坊自己发出的，已拒绝")
         path = self.path.split("?")[0]
+        if path == "/api/close":
+            # 页面关闭时用 sendBeacon 发到这里，服务立刻退出，不留后台进程
+            try:
+                self.send_json({"ok": True})
+            finally:
+                threading.Thread(target=_exit_soon, daemon=True).start()
+            return
         payload = self.read_json()
         if payload is None:
             return self.reject(413, f"请求内容太大或格式不对（上限 {MAX_BODY // 1048576} MB）")
@@ -425,6 +450,66 @@ def pick_port(start=8721, tries=30):
             except OSError:
                 continue
     return 0
+
+
+def touch_heartbeat():
+    now = time.time()
+    with _HB_LOCK:
+        if not _HB["first"]:
+            _HB["first"] = now
+        _HB["last"] = now
+
+
+def heartbeat_state():
+    with _HB_LOCK:
+        return _HB["first"], _HB["last"]
+
+
+def _exit_soon():
+    time.sleep(0.3)
+    os._exit(0)
+
+
+def start_watchdog(url):
+    """看守：页面一直在 ping 就活着；页面没了就退出；一直连不上就兜底开默认浏览器。"""
+    def run():
+        deadline = time.time() + FIRST_PING_WAIT
+        rescued = False
+        while True:
+            time.sleep(1)
+            first, last = heartbeat_state()
+            if not first:
+                if not rescued and time.time() > deadline:
+                    rescued = True
+                    print("页面没有连上来，改用默认浏览器打开：", url)
+                    try:
+                        webbrowser.open(url)
+                    except Exception:
+                        pass
+                continue
+            if time.time() - last > IDLE_EXIT_SECONDS:
+                print("页面已经关掉了，服务退出。")
+                os._exit(0)
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    return t
+
+
+def _self_probe(port):
+    """起服务后自己连一次，把结果写进日志。
+    万一用户那边还是“拒绝连接”，这份日志能直接看出是服务没起来还是浏览器没打开。"""
+    def run():
+        time.sleep(0.6)
+        try:
+            import urllib.request
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/ping?probe=1", timeout=3) as r:
+                body = r.read(200).decode("utf-8", "replace")
+            print(f"自检通过：127.0.0.1:{port} 可达 {body}（Python {platform.python_version()} / {platform.platform()}）")
+        except Exception as e:
+            print(f"自检失败：127.0.0.1:{port} 连不上（{e}）")
+
+    threading.Thread(target=run, daemon=True).start()
 
 
 def wait_until_interrupt():
@@ -494,7 +579,7 @@ def main(argv=None):
         proc = launch_app_window(url)
         if proc is not None and proc != "tab":
             try:
-                proc.wait()
+                proc.wait(timeout=8)     # 只等一小会儿，别把自己挂在这儿
             except Exception:
                 pass
         return 0
@@ -514,6 +599,7 @@ def main(argv=None):
         pass
     t = threading.Thread(target=httpd.serve_forever, daemon=True)
     t.start()
+    _self_probe(port)
 
     if no_browser:
         wait_until_interrupt()
@@ -530,28 +616,30 @@ def main(argv=None):
             webview_ok = False
         if not webview_ok:
             # 2) 用 Chrome / Edge 的应用窗口模式
+            start_watchdog(url)
             proc = launch_app_window(url)
-            if proc is not None and proc != "tab":
-                code = 0
+            if proc is None:
+                # 3) 什么都没有：至少告诉用户地址，别对着空气
+                notify("中言工坊已启动",
+                       "没有找到 Chrome 或 Edge。\n\n"
+                       "请打开浏览器，手动访问：\n" + url + "\n\n"
+                       "（这个窗口可以关掉，程序会继续在后台开着）")
+            elif proc != "tab":
+                # 这里**不能**用“子进程退出”判断窗口关了：
+                # Edge 已经开着时，--app 会交给现有进程并立刻退出（返回 0），
+                # 那样我们会误以为用户关了窗口，把服务一关，用户页面就成“拒绝连接”。
+                # 所以只等一小会儿（真报错了会以非 0 退出），之后交给心跳看守。
                 try:
-                    # 窗口开得起来就会一直挂着；几秒内就退了说明启动失败
-                    code = proc.wait(timeout=5)
+                    code = proc.wait(timeout=8)
+                    if code != 0:
+                        print("应用窗口没能打开（退出码 %s），改用默认浏览器。" % code)
+                        try:
+                            webbrowser.open(url)
+                        except Exception:
+                            pass
                 except subprocess.TimeoutExpired:
-                    proc.wait()          # 正常：用户关掉窗口，程序跟着退出
-                if code != 0:
-                    try:
-                        webbrowser.open(url)
-                    except Exception:
-                        pass
-                    wait_until_interrupt()
-            else:
-                # 3) 都没有：交给默认浏览器，并告诉用户地址
-                if proc is None:
-                    notify("中言工坊已启动",
-                           "没有找到 Chrome 或 Edge。\n\n"
-                           "请打开浏览器，手动访问：\n" + url + "\n\n"
-                           "（这个窗口可以关掉，程序会继续在后台开着）")
-                wait_until_interrupt()
+                    pass                 # 正常：窗口进程一直挂着
+            wait_until_interrupt()
     try:
         httpd.shutdown()
     except Exception:

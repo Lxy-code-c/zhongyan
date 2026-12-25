@@ -551,3 +551,15 @@ function closeDrawer() {
     toast("没有连上中言服务：请用“中言工坊”启动器打开，而不是直接双击 index.html", true);
   }
 })();
+
+/* ---------------- 心跳：让后台知道窗口还开着 ---------------- */
+/* 为什么要它：Windows 上 Edge 已在运行时，启动器的 --app 子进程会立刻退出，
+   只看子进程就会误判“用户关了窗口”。界面每 4 秒报个到，后台就知道该不该退出。 */
+(function zhongyanHeartbeat() {
+  const beat = () => { fetch("/api/ping", { cache: "no-store" }).catch(() => {}); };
+  beat();
+  setInterval(beat, 4000);
+  window.addEventListener("pagehide", () => {
+    try { navigator.sendBeacon("/api/close", ""); } catch (e) {}
+  });
+})();

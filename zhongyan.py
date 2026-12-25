@@ -24,9 +24,28 @@ NO_CONSOLE = sys.stdout is None or sys.stderr is None
 
 
 def log_path():
-    """打包成 exe（无控制台）时，出错信息写进这个文件，方便排查。"""
+    """出错信息写进这个文件，方便排查。
+
+    免安装版的结构是「包根/runtime/app/zhongyan.py」，日志就放在包根
+    （和 中言工坊.exe 并排），用户一眼能看到、也方便整份发过来。
+    写不进去就退回 app 目录，绝不因为日志把程序搞崩。
+    """
+    candidates = []
     if getattr(sys, "frozen", False):
-        return os.path.join(os.path.dirname(os.path.abspath(sys.executable)), "中言工坊.log")
+        candidates.append(os.path.dirname(os.path.abspath(sys.executable)))
+    else:
+        parent = os.path.dirname(HERE)
+        if os.path.basename(HERE) == "app" and os.path.basename(parent) == "runtime":
+            candidates.append(os.path.dirname(parent))     # 免安装版包根
+        candidates.append(HERE)
+    for d in candidates:
+        path = os.path.join(d, "中言工坊.log")
+        try:
+            with open(path, "a", encoding="utf-8"):
+                pass
+            return path
+        except Exception:
+            continue
     return os.path.join(HERE, "中言工坊.log")
 
 
