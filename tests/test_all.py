@@ -699,6 +699,46 @@ def run_guard_cases():
     after = set(glob.glob(os.path.join(tempfile.gettempdir(), "zy_*")))
     check_true("编译失败不留临时目录", len(after - before) == 0, f"多出 {sorted(after - before)}")
 
+def run_cc_lookup_cases():
+    """自带编译器相关的查找逻辑：工具目录、tcc 的旗标、版本显示。"""
+    import os as _os
+    import tempfile
+    from zy import cli
+
+    # tcc 要带 -B 指向自己所在目录，Windows 上不带 -lm（数学函数在 msvcrt 里）
+    flags = cli.cc_extra_flags("/x/工具/tcc/tcc.exe", "win")
+    check_true("tcc 带 -B 旗标", any(f.startswith("-B") for f in flags), str(flags))
+    check_true("tcc 在 Windows 上不加 -lm", "-lm" not in flags, str(flags))
+    check_true("tcc 在 Linux 上加 -lm", "-lm" in cli.cc_extra_flags("/x/tcc", "native"))
+    check_true("gcc 保留字符集旗标",
+               "-fexec-charset=UTF-8" in cli.cc_extra_flags("/usr/bin/gcc", "win"))
+
+    # 免安装版的布局：<包根>/工具/tcc/tcc.exe + <包根>/runtime/app/zy/... 要能找到
+    tmp = tempfile.mkdtemp(prefix="zy_layout_")
+    app = _os.path.join(tmp, "runtime", "app")
+    _os.makedirs(_os.path.join(app, "zy"))
+    _os.makedirs(_os.path.join(tmp, "工具", "tcc"))
+    open(_os.path.join(tmp, "工具", "tcc", "tcc.exe"), "wb").close()
+
+    old_app_dir = cli.app_dir
+    cli.app_dir = lambda: app
+    try:
+        dirs = cli.tool_dirs()
+        check_true("能找到包根目录的工具夹",
+                   _os.path.join(tmp, "工具") in dirs, str(dirs))
+        hit = cli.scan_tool_dir(("tcc", "tcc.exe"))
+        check_true("能扫到 工具/tcc/tcc.exe",
+                   hit is not None and hit.endswith("tcc.exe"), str(hit))
+    finally:
+        cli.app_dir = old_app_dir
+        import shutil as _sh
+        _sh.rmtree(tmp, ignore_errors=True)
+
+    # 版本与名字：tcc / gcc 都要认得出来
+    check_true("tcc 标成“自带 TinyCC”",
+               cli.cc_label("/x/tcc.exe") == "自带 TinyCC", cli.cc_label("/x/tcc.exe"))
+    check_true("空路径不炸", cli.cc_version("") == "" and cli.cc_label(None) == "未找到")
+
 
 def main():
     print("=== 1. 语法与语义错误提示 ===")
@@ -745,6 +785,9 @@ def main():
 
     print("=== 6. 资源上限（拼接/追加/临时目录）===")
     run_guard_cases()
+
+    print("=== 7. 编译器查找（自带 tcc / 工具目录）===")
+    run_cc_lookup_cases()
 
     print()
     print("=" * 52)

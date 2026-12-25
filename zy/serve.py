@@ -123,9 +123,9 @@ def find_cc():
     return _find("native")
 
 
-def cc_extra_flags(cc):
+def cc_extra_flags(cc, target="native"):
     from .cli import cc_extra_flags as _flags
-    return _flags(cc)
+    return _flags(cc, target)
 
 
 def err_payload(e: ZyError):
@@ -238,15 +238,16 @@ def handle_build(payload):
         return {"ok": False, "log": "没有找到 C 编译器",
                 "error": {"stage": "编译", "line": 0, "col": 0,
                           "message": "这台电脑上没有找到 C 编译器，暂时无法生成可执行文件",
-                          "hint": "把 MinGW（winlibs 的 mingw-w64）解压到程序旁边的“工具”文件夹，"
-                                  "重新打开中言工坊就能用；程序“运行”按钮不依赖编译器，可以照常用。"}}
+                          "hint": "免安装版自带 tcc（应该在“工具/tcc”里）；也可以把 MinGW 解压到"
+                                  "程序旁边的“工具”文件夹，或用 ZY_CC 指定编译器路径。"
+                                  "程序“运行”按钮不依赖编译器，可以照常用。"}}
 
     work = os.path.join(out_dir, "_中间文件")
     os.makedirs(work, exist_ok=True)
     src = os.path.join(work, name + (".c" if backend == "c" else ".s"))
     with open(src, "w", encoding="utf-8") as f:
         f.write(text)
-    cmd = [cc, src, "-O2", "-o", exe_path] + cc_extra_flags(cc)
+    cmd = [cc, src, "-O2", "-o", exe_path] + cc_extra_flags(cc, "win" if is_win else "native")
     if backend == "asm" and not is_win:
         cmd.append("-no-pie")
     proc = subprocess.run(cmd, capture_output=True, text=True)
@@ -358,10 +359,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/ping":
             return self.send_json({"ok": True, "app": "zhongyan"})
         if path == "/api/info":
+            from .cli import cc_label as _label, cc_version as _ver
+            cc = find_cc() or ""
             return self.send_json({
                 "version": VERSION,
                 "platform": platform.platform(),
-                "cc": find_cc() or "",
+                "cc": cc,
+                "cc_label": _label(cc) if cc else "",
+                "cc_version": _ver(cc) if cc else "",
                 "python": sys.version.split()[0],
             })
         if path == "/api/examples":

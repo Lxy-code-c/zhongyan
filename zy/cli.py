@@ -33,7 +33,7 @@ USAGE = """中言 zyc 命令行  v{ver}
   zyc asm   <文件.zy> [-o x.s]   输出汇编代码
   zyc build <文件.zy> [-o 程序]  编译成可执行文件
              --backend c|asm    选择后端（默认 c）
-             --target win       交叉编译出 Windows 的 exe（需要 mingw-w64）
+             --target win       交叉编译出 Windows 的 exe（需要 mingw-w64 或 tcc）
              --keep            保留中间生成的 .c / .s 文件
   zyc ide                        打开 中言工坊 图形界面
   zyc version                    显示版本
@@ -46,9 +46,27 @@ def app_dir():
 
 
 def tool_dirs():
-    """随包附带的工具目录：把编译器丢进这里，不用改任何设置就能被找到。"""
+    """随包附带的工具目录：把编译器丢进这里，不用改任何设置就能被找到。
+
+    免安装版的目录长这样：
+        中言工坊-<版本>-Windows免安装版/
+            工具/tcc/tcc.exe        ← 包根目录下的“工具”
+            runtime/app/zy/...      ← app_dir() 是这里
+    所以除了 app 旁边的“工具”，还要往上找包根目录的“工具”。
+    """
     base = app_dir()
-    return [os.path.join(base, "工具"), os.path.join(base, "tools")]
+    roots = [base]
+    for up in (os.path.dirname(base), os.path.dirname(os.path.dirname(base))):
+        # 只有确实像“免安装版根目录”（里面有 runtime/）才往上认，避免误抓无关目录
+        if up and up != base and os.path.isdir(os.path.join(up, "runtime")):
+            roots.append(up)
+    dirs = []
+    for root in roots:
+        for name in ("工具", "tools"):
+            cand = os.path.join(root, name)
+            if cand not in dirs:
+                dirs.append(cand)
+    return dirs
 
 
 def scan_tool_dir(names, max_depth=3):
@@ -72,7 +90,7 @@ def find_cc(target="native", allow_tcc=True):
     """找一个能用的 C 编译器。
 
     查找顺序：环境变量 ZY_CC → PATH → 程序旁边的“工具”文件夹 → Windows 常见安装位置。
-    这样免安装版用户只要把 mingw 解压进“工具”文件夹，什么都不用配。
+    免安装版自带 tcc（在“工具/tcc”里），所以开箱即用；想换 MinGW 就丢进“工具”文件夹。
     """
     env = os.environ.get("ZY_CC")
     if env:
@@ -81,7 +99,8 @@ def find_cc(target="native", allow_tcc=True):
             return hit
 
     if target == "win":
-        names = ("x86_64-w64-mingw32-gcc", "i686-w64-mingw32-gcc", "x86_64-w64-mingw32-clang")
+        names = ("x86_64-w64-mingw32-gcc", "i686-w64-mingw32-gcc",
+                 "x86_64-w64-mingw32-clang", "tcc")
     else:
         names = ("gcc", "clang", "cc") + (("tcc",) if allow_tcc else ())
 
@@ -110,24 +129,75 @@ def find_cc(target="native", allow_tcc=True):
     return None
 
 
-def cc_extra_flags(cc):
+def cc_extra_flags(cc, target="native"):
     """不同编译器吃的参数不一样：tcc 认得少，clang/msvc 不认 gcc 的字符集参数。"""
     base = os.path.basename(cc).lower()
     if "tcc" in base:
-        return []
+        # tcc 靠 -B 找到自己的 include 与 lib，免安装版里 tcc.exe 旁边就是它们
+        flags = ["-B" + os.path.dirname(os.path.abspath(cc))]
+        # Windows 上数学函数在 msvcrt 里，不用 -lm（免安装版里 target 就是 native，所以还要看系统）
+        if target != "win" and os.name != "nt":
+            flags.append("-lm")
+        return flags
     if "clang" in base or "clang-cl" in base:
         return []
     return ["-lm", "-finput-charset=UTF-8", "-fexec-charset=UTF-8"]
 
 
+def is_tcc(cc):
+    return "tcc" in os.path.basename(cc).lower()
+
+
+def cc_version(cc):
+    """问出编译器版本号（只要数字部分，问不出来返回空串）。"""
+    if not cc:
+        return ""
+    for flag in ("--version", "-v"):
+        try:
+            proc = subprocess.run([cc, flag], capture_output=True, text=True, timeout=8)
+        except Exception:
+            continue
+        if proc.returncode != 0:
+            continue
+        text = (proc.stdout or "") + (proc.stderr or "")
+        import re as _re
+        for pat in (r"tcc version ([\d.]+)", r"clang version ([\d.]+)",
+                    r"gcc \([^)]*\) ([\d.]+)", r"\(([\d.]+)\)"):
+            m = _re.search(pat, text)
+            if m:
+                return m.group(1)
+        for line in text.splitlines():
+            line = line.strip()
+            if not line or "=" in line or ":" in line.split(" ")[0]:
+                continue
+            parts = line.split()
+            if parts and parts[-1][:1].isdigit():
+                return parts[-1]
+            break
+    return ""
+
+
+def cc_label(cc):
+    """给人看的编译器称呼。"""
+    if not cc:
+        return "未找到"
+    if is_tcc(cc):
+        return "自带 TinyCC"
+    base = os.path.basename(cc)
+    if "gcc" in base.lower():
+        return "gcc"
+    return base
+
+
 def compile_c_file(c_source, out_path, target="native", keep=False, c_path=None):
     cc = find_cc(target)
     if not cc:
-        need = "mingw-w64（x86_64-w64-mingw32-gcc）" if target == "win" else "gcc 或 clang"
+        need = "mingw-w64（x86_64-w64-mingw32-gcc）或 tcc" if target == "win" else "gcc、clang 或 tcc"
         raise ZyError(f"找不到 C 编译器，无法生成可执行文件（需要 {need}）",
                       stage="编译",
-                      hint="把 MinGW 解压到程序旁边的“工具”文件夹即可自动识别；"
-                           "也可以先用 zyc run 解释运行")
+                      hint="免安装版自带 tcc（应在“工具/tcc”里）；也可以把 MinGW 解压到"
+                           "程序旁边的“工具”文件夹，或用 ZY_CC 环境变量指定编译器路径。"
+                           "先 zyc run 解释运行不受影响。")
     tmp_dir = None
     if c_path is None:
         tmp_dir = tempfile.mkdtemp(prefix="zy_")
@@ -135,7 +205,7 @@ def compile_c_file(c_source, out_path, target="native", keep=False, c_path=None)
     try:
         with open(c_path, "w", encoding="utf-8") as f:
             f.write(c_source)
-        cmd = [cc, c_path, "-O2", "-o", out_path] + cc_extra_flags(cc)
+        cmd = [cc, c_path, "-O2", "-o", out_path] + cc_extra_flags(cc, target)
         proc = subprocess.run(cmd, capture_output=True, text=True)
         if proc.returncode != 0:
             msg = (proc.stderr or proc.stdout or "").strip()

@@ -38,10 +38,21 @@ static zy_str zy_str_dup(const char* s) {
     return p;
 }
 
-static zy_str zy_fmt_int(zy_int v) {
+/* 整数转文本：自己算，不用 printf 的 %lld——老版 Windows 运行时也稳 */
+static zy_str zy_i64_str(zy_int v) {
     char b[32];
-    snprintf(b, sizeof b, "%lld", (long long)v);
-    return zy_str_dup(b);
+    int i = 30;
+    unsigned long long u;
+    b[31] = 0;
+    u = (v < 0) ? (unsigned long long)(-(unsigned long long)v) : (unsigned long long)v;
+    if (u == 0) b[i--] = '0';
+    while (u) { b[i--] = (char)('0' + (int)(u % 10)); u /= 10; }
+    if (v < 0) b[i--] = '-';
+    return zy_str_dup(b + i + 1);
+}
+
+static zy_str zy_fmt_int(zy_int v) {
+    return zy_i64_str(v);
 }
 
 static zy_str zy_fmt_num(double v) {
@@ -51,8 +62,7 @@ static zy_str zy_fmt_num(double v) {
     if (v > 1e308) return zy_str_dup("无穷");
     if (v < -1e308) return zy_str_dup("负无穷");
     if (fabs(v - round(v)) < 1e-12 && fabs(v) < 1e16) {
-        snprintf(b, sizeof b, "%lld", (long long)llround(v));
-        return zy_str_dup(b);
+        return zy_i64_str((zy_int)llround(v));
     }
     snprintf(b, sizeof b, "%.10f", v);
     p = b + strlen(b) - 1;
@@ -112,8 +122,8 @@ static zy_str zy_text_at(const char* s, zy_int i) {
     if (i < 0) i += n;
     if (i < 0 || i >= n) {
         char msg[160];
-        snprintf(msg, sizeof msg, "文本下标 %lld 超出范围（一共 %lld 个字）",
-                 (long long)i, (long long)n);
+        snprintf(msg, sizeof msg, "文本下标 %s 超出范围（一共 %s 个字）",
+                 zy_i64_str(i), zy_i64_str(n));
         zy_panic(msg);
     }
     p = zy_ptr_at(s, i);
@@ -230,22 +240,64 @@ static double zy_div(double a, double b) {
 /* 整数加/减/乘走带溢出的版本：C 的 long long 溢出是未定义行为，
    实际会静默回绕，而解释器用的是任意精度整数——不拦就会出现
    “运行按钮给出 9223372036854775808、编译成 exe 却打印负数”的分歧。
-   这里统一在溢出时给中文提示，和解释器保持同一句话。 */
+   这里统一在溢出时给中文提示，和解释器保持同一句话。
+
+   __builtin_*_overflow 只有 GCC / Clang 认，TinyCC 不认（免安装版自带的就是 tcc），
+   所以没有内建时退回纯 C 判断，结果完全一样。 */
+#define ZY_I64_MAX 9223372036854775807LL
+#define ZY_I64_MIN (-9223372036854775807LL - 1)
+
+static int zy_add_of(zy_int a, zy_int b, zy_int* r) {
+#if !defined(__TINYC__) && (defined(__GNUC__) || defined(__clang__))
+    return __builtin_add_overflow(a, b, r);
+#else
+    if ((b > 0 && a > ZY_I64_MAX - b) || (b < 0 && a < ZY_I64_MIN - b)) return 1;
+    *r = a + b;
+    return 0;
+#endif
+}
+
+static int zy_sub_of(zy_int a, zy_int b, zy_int* r) {
+#if !defined(__TINYC__) && (defined(__GNUC__) || defined(__clang__))
+    return __builtin_sub_overflow(a, b, r);
+#else
+    if ((b > 0 && a < ZY_I64_MIN + b) || (b < 0 && a > ZY_I64_MAX + b)) return 1;
+    *r = a - b;
+    return 0;
+#endif
+}
+
+static int zy_mul_of(zy_int a, zy_int b, zy_int* r) {
+#if !defined(__TINYC__) && (defined(__GNUC__) || defined(__clang__))
+    return __builtin_mul_overflow(a, b, r);
+#else
+    if (a > 0) {
+        if (b > 0) { if (a > ZY_I64_MAX / b) return 1; }
+        else if (b < 0) { if (b < ZY_I64_MIN / a) return 1; }
+    } else if (a < 0) {
+        if (b > 0) { if (a < ZY_I64_MIN / b) return 1; }
+        else if (b < 0) { if (a != 0 && b < ZY_I64_MAX / a) return 1; }
+    }
+    *r = a * b;
+    return 0;
+#endif
+}
+
 static zy_int zy_add_int(zy_int a, zy_int b) {
     zy_int r;
-    if (__builtin_add_overflow(a, b, &r)) zy_panic("整数超出范围（-9223372036854775808 ~ 9223372036854775807）");
+    if (zy_add_of(a, b, &r)) zy_panic("整数超出范围（-9223372036854775808 ~ 9223372036854775807）");
     return r;
 }
 
 static zy_int zy_sub_int(zy_int a, zy_int b) {
     zy_int r;
-    if (__builtin_sub_overflow(a, b, &r)) zy_panic("整数超出范围（-9223372036854775808 ~ 9223372036854775807）");
+    if (zy_sub_of(a, b, &r)) zy_panic("整数超出范围（-9223372036854775808 ~ 9223372036854775807）");
     return r;
 }
 
 static zy_int zy_mul_int(zy_int a, zy_int b) {
     zy_int r;
-    if (__builtin_mul_overflow(a, b, &r)) zy_panic("整数超出范围（-9223372036854775808 ~ 9223372036854775807）");
+    if (zy_mul_of(a, b, &r)) zy_panic("整数超出范围（-9223372036854775808 ~ 9223372036854775807）");
     return r;
 }
 
@@ -310,8 +362,8 @@ static char* zy_slot(zy_list* l, zy_int i) {
     if (!l) zy_panic("列表还没有创建");
     if (i < 0) i += l->len;
     if (i < 0 || i >= l->len) {
-        snprintf(msg, sizeof msg, "下标 %lld 超出范围（一共 %lld 格，从 0 数到 %lld）",
-                 (long long)i, (long long)l->len, (long long)(l->len - 1));
+        snprintf(msg, sizeof msg, "下标 %s 超出范围（一共 %s 格，从 0 数到 %s）",
+                 zy_i64_str(i), zy_i64_str(l->len), zy_i64_str(l->len - 1));
         zy_panic(msg);
     }
     return (char*)l->data + i * l->esize;

@@ -536,8 +536,16 @@ function closeDrawer() {
   try {
     const info = await api("/api/info");
     $("#st-version").textContent = `中言 ${info.version}`;
-    if (!info.cc) {
-      $("#status-run").textContent = "提示：未找到 gcc，运行可用，构建 exe 需先安装 gcc";
+    const ccEl = $("#st-cc");
+    if (ccEl) {
+      if (info.cc) {
+        const ver = (info.cc_version || "").trim();
+        ccEl.textContent = `编译器：${info.cc_label || info.cc}${ver ? " " + ver : ""}`;
+        ccEl.title = `构建 exe 使用：${info.cc}`;
+      } else {
+        ccEl.textContent = "编译器：未找到（构建 exe 不可用）";
+        $("#status-run").textContent = "提示：没找到 C 编译器，运行可用，构建 exe 不可用";
+      }
     }
   } catch (e) {
     toast("没有连上中言服务：请用“中言工坊”启动器打开，而不是直接双击 index.html", true);

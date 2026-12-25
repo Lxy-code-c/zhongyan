@@ -4,8 +4,10 @@
 # 前置：
 #   1. 一个 zig 可执行文件（用来交叉编译启动器）——用 ZIG 环境变量指向它
 #   2. python-3.12.x-embed-amd64.zip —— 用 PYEMBED 环境变量指向它
+#   3. 官方 TinyCC win64 包 —— 用 TCCWIN 环境变量指向含 tcc.exe 的目录
+#      （没有就先跑 ./build/fetch_tcc.sh 自动下载）
 # 用法：
-#   ZIG=/path/to/zig PYEMBED=/tmp/py-embed.zip ./build/make_win_bundle.sh
+#   ZIG=/path/to/zig PYEMBED=/tmp/py-embed.zip TCCWIN=/tmp/tcc-win64/tcc ./build/make_win_bundle.sh
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -15,6 +17,14 @@ PYEMBED="${PYEMBED:?请设置 PYEMBED 指向 python-3.12.x-embed-amd64.zip}"
 # 版本号不再手写：直接读 zy/driver.py 里的 VERSION，避免改了代码忘了改这里
 VER="$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' "$ROOT/zy/driver.py" | head -1)"
 [ -n "$VER" ] || { echo "读不到 zy/driver.py 里的 VERSION"; exit 1; }
+
+# 自带 C 编译器：官方 TinyCC win64 包（没有就自动下载）
+TCCWIN="${TCCWIN:-/tmp/tcc-win64/tcc}"
+if [ ! -f "$TCCWIN/tcc.exe" ]; then
+    echo "→ 没找到自带编译器，先下载官方 TinyCC"
+    "$HERE/fetch_tcc.sh" /tmp/tcc-win64 >/dev/null
+    TCCWIN=/tmp/tcc-win64/tcc
+fi
 NAME="中言工坊-${VER}-Windows免安装版"
 OUT="$ROOT/dist/$NAME"
 WORK="$(mktemp -d)"
@@ -34,12 +44,15 @@ mkdir -p "$WORK/py"
 printf 'python312.zip\n.\napp\n\n# Uncomment to run site.main() automatically\n#import site\n' \
     > "$WORK/py/python312._pth"
 
-echo "== 3/6 组装目录 =="
+echo "== 3/6 组装目录（含自带 C 编译器）=="
 rm -rf "$OUT"
 mkdir -p "$OUT/runtime/app" "$OUT/工具"
 cp "$WORK/中言工坊.exe" "$OUT/中言工坊.exe"
 cp -r "$WORK/py/." "$OUT/runtime/"
 cp -r "$ROOT/zy" "$ROOT/ide" "$ROOT/examples" "$ROOT/tests" "$OUT/runtime/app/"
+mkdir -p "$OUT/工具/tcc"
+cp "$TCCWIN/tcc.exe" "$TCCWIN/COPYING" "$OUT/工具/tcc/" 2>/dev/null || cp "$TCCWIN/tcc.exe" "$OUT/工具/tcc/"
+cp -r "$TCCWIN/include" "$TCCWIN/lib" "$OUT/工具/tcc/"
 cp "$ROOT/zhongyan.py" "$ROOT/README.md" "$ROOT/语言规范.md" "$OUT/runtime/app/"
 find "$OUT/runtime/app" -name "__pycache__" -type d -prune -exec rm -rf {} +
 
