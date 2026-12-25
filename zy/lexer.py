@@ -74,6 +74,10 @@ def tokenize(source: str):
     src = source.replace("\r\n", "\n").replace("\r", "\n")
     if src.startswith("\ufeff"):
         src = src[1:]
+    # 空字节在 C 后端里会把字符串提前截断，两个后端结果就对不上；这里直接拦下
+    if "\0" in src:
+        raise LexError("源码里不能有空字节（\\0）", 1, 1,
+                       "检查文件是不是被别的程序存成了带空字节的二进制", snippet_of(src, 1))
     tokens = []
     i = 0
     n = len(src)
@@ -176,7 +180,10 @@ def tokenize(source: str):
                         raise LexError("文本没有收尾的引号", start_line, start_col,
                                        '在结尾补一个 " 号', snippet_of(src, start_line))
                     esc = src[i]
-                    mapping = {"n": "\n", "t": "\t", "\\": "\\", '"': '"', "'": "'", "0": "\0", "r": "\r"}
+                    if esc == "0":
+                        raise LexError("\\0 转义不支持（空字节会把生成的字符串提前截断）", line, col,
+                                       "需要空字符请换个写法", snippet_of(src, line))
+                    mapping = {"n": "\n", "t": "\t", "\\": "\\", '"': '"', "'": "'", "r": "\r"}
                     if esc in mapping:
                         buf.append(mapping[esc])
                         advance(1)

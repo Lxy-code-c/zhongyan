@@ -141,9 +141,34 @@ def err_payload(e: ZyError):
     return e.to_dict()
 
 
-def handle_run(payload):
+def _bad_request(message):
+    return {"ok": False, "error": {"stage": "请求", "line": 0, "col": 0,
+                                   "message": message, "hint": ""}}
+
+
+def _code_of(payload):
+    """取代码文本；类型不对（数字/列表/空）返回 (文本, 错误)。"""
     code = payload.get("code", "")
+    if code is None:
+        return "", None
+    if not isinstance(code, str):
+        return "", _bad_request("代码必须是一段中言程序文本，不能是数字、列表或别的东西")
+    return code, None
+
+
+def _inputs_of(payload):
+    """输入参数必须是字符串列表，否则按空处理，避免脏数据把运行搞崩。"""
     inputs = payload.get("inputs") or []
+    if not isinstance(inputs, list):
+        inputs = []
+    return [str(x) for x in inputs]
+
+
+def handle_run(payload):
+    code, bad = _code_of(payload)
+    if bad:
+        return bad
+    inputs = _inputs_of(payload)
     buf = CappedBuffer()
     t0 = time.time()
     try:
@@ -185,7 +210,9 @@ def _too_deep(stage="检查"):
 
 
 def handle_check(payload):
-    code = payload.get("code", "")
+    code, bad = _code_of(payload)
+    if bad:
+        return bad
     try:
         program, result = analyze(code)
     except ZyError as e:
@@ -200,8 +227,12 @@ def handle_check(payload):
 
 
 def handle_emit(payload):
-    code = payload.get("code", "")
+    code, bad = _code_of(payload)
+    if bad:
+        return bad
     kind = payload.get("kind", "c")
+    if not isinstance(kind, str) or kind not in ("c", "asm"):
+        kind = "c"
     try:
         if kind == "asm":
             from .asmgen import AsmGenerator
@@ -219,9 +250,16 @@ def handle_emit(payload):
 
 
 def handle_build(payload):
-    code = payload.get("code", "")
-    name = safe_program_name(payload.get("name"))
+    code, bad = _code_of(payload)
+    if bad:
+        return bad
+    name = payload.get("name")
+    if not isinstance(name, str):
+        name = "程序"
+    name = safe_program_name(name)
     backend = payload.get("backend", "c")
+    if not isinstance(backend, str) or backend not in ("c", "asm"):
+        backend = "c"
     t0 = time.time()
     try:
         if backend == "asm":
@@ -309,7 +347,7 @@ class Handler(BaseHTTPRequestHandler):
             with open(path, "rb") as f:
                 body = f.read()
         except OSError:
-            self.send_error(404)
+            self._not_found()
             return
         self.send_response(200)
         self.send_header("Content-Type", ctype)
@@ -333,9 +371,12 @@ class Handler(BaseHTTPRequestHandler):
         if not length:
             return {}
         try:
-            return json.loads(self.rfile.read(length).decode("utf-8"))
+            data = json.loads(self.rfile.read(length).decode("utf-8"))
         except Exception:
-            return {}
+            return None
+        if not isinstance(data, dict):
+            return None
+        return data
 
     # ---------- 只认本机、只认同源：挡住随便哪个网页对 127.0.0.1 发请求 ----------
     def guard(self):
@@ -353,6 +394,10 @@ class Handler(BaseHTTPRequestHandler):
     def reject(self, code, message):
         self.send_json({"ok": False, "error": {"stage": "请求", "line": 0, "col": 0,
                                               "message": message, "hint": ""}}, code)
+
+    def _not_found(self):
+        self.send_json({"ok": False, "error": {"stage": "请求", "line": 0, "col": 0,
+                                              "message": "没有这个接口", "hint": ""}}, 404)
 
     # ---------- 路由 ----------
     def do_GET(self):
@@ -395,10 +440,9 @@ class Handler(BaseHTTPRequestHandler):
             token = path[len("/download/"):]
             target = DOWNLOADS.get(token)
             if not target or not os.path.exists(target):
-                self.send_error(404)
-                return
+                return self._not_found()
             return self.send_file(target, download=os.path.basename(target))
-        self.send_error(404)
+        return self._not_found()
 
     def do_POST(self):
         if not self.guard():
@@ -422,8 +466,7 @@ class Handler(BaseHTTPRequestHandler):
         }
         fn = routes.get(path)
         if not fn:
-            self.send_error(404)
-            return
+            return self._not_found()
         # 运行与编译都要占 CPU，最多同时 4 个，多了直接告诉界面“忙”
         if not _JOBS.acquire(blocking=False):
             return self.reject(503, "同时进行的任务太多，等前面那几个跑完再点")

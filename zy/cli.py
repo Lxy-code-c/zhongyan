@@ -247,12 +247,25 @@ def default_binary(name, target="native"):
     return name
 
 
+def _read_source(path):
+    """读源码文件；文件不存在或读不了时给出中文提示，不甩 Python traceback。"""
+    try:
+        return read_source(path)
+    except FileNotFoundError:
+        raise ZyError(f"找不到文件：{path}", stage="编译", hint="检查路径和文件名有没有写错，后缀一般是 .zy")
+    except UnicodeDecodeError:
+        raise ZyError(f"文件不是有效的 UTF-8 文本：{path}", stage="编译",
+                      hint="请用记事本/编辑器把文件另存为 UTF-8 编码")
+    except OSError as e:
+        raise ZyError(f"打不开文件 {path}：{e}", stage="编译", hint="可能是权限不够或文件被占用")
+
+
 def cmd_run(args):
     if not args:
         print(USAGE)
         return 2
     path = args[0]
-    source = read_source(path)
+    source = _read_source(path)
     try:
         out, code = run_source(source)
     except ZyError as e:
@@ -267,7 +280,7 @@ def cmd_check(args):
     if not args:
         print(USAGE)
         return 2
-    source = read_source(args[0])
+    source = _read_source(args[0])
     try:
         program, result = analyze(source)
     except ZyError as e:
@@ -289,7 +302,7 @@ def cmd_emit(args, kind):
         i = args.index("-o")
         out_path = args[i + 1]
         args = args[:i] + args[i + 2:]
-    source = read_source(args[0])
+    source = _read_source(args[0])
     try:
         text = compile_to_c(source) if kind == "c" else compile_to_asm(source)
     except ZyError as e:
@@ -338,7 +351,7 @@ def cmd_build(args):
         print(USAGE)
         return 2
     src_path = files[0]
-    source = read_source(src_path)
+    source = _read_source(src_path)
     name = driver.default_out_name(src_path)
     out_path = out_path or default_binary(name, target)
 
@@ -370,6 +383,9 @@ def cmd_ide(args):
 def main(argv=None):
     try:
         return _dispatch(argv)
+    except ZyError as e:
+        print(e.pretty(color=sys.stdout.isatty()), file=sys.stderr)
+        return 1
     except RecursionError:
         print("代码嵌套得太深了（括号或表达式套了几千层），先拆开再跑。", file=sys.stderr)
         return 1

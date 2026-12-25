@@ -400,7 +400,7 @@ class Interpreter:
                                    "列表合并或反复追加时注意规模，分段处理更稳",
                                    snippet_of(self.source, getattr(node, "line", 0)))
                 return left + right
-            self.need_number(left, right, node)
+            self.need_number(left, right, node, "+")
             return self.check_int(left + right, node)
         if op in ("-", "*", "/", "%", "^"):
             self.need_number(left, right, node, op)

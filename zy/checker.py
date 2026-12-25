@@ -19,6 +19,11 @@ from .errors import CheckError, snippet_of
 
 NUMERIC = ("整数", "小数", "布尔")
 
+# 整数是 64 位（和生成 exe 里的 long long 对齐），越界字面量在这里就拦下，
+# 不然解释器（Python 任意精度）照常打印，编成 exe 却静默回绕，两个后端两种答案。
+_INT_MIN = -(1 << 63)
+_INT_MAX = (1 << 63) - 1
+
 
 class SemType:
     """类型工具函数集合（用字符串表示类型，列表写成 列表<整数>）。"""
@@ -441,7 +446,15 @@ class Checker:
         self.walk(node.expr)
 
     # ---------- 表达式 ----------
-    def walk_Num(self, node):
+    def walk_Num(self, node, allow_min=False):
+        if isinstance(node.value, int) and not isinstance(node.value, bool):
+            is_min_literal = allow_min and node.value == (1 << 63)
+            if node.value < _INT_MIN or (node.value > _INT_MAX and not is_min_literal):
+                raise CheckError(
+                    f"整数 {node.value} 超出 64 位范围（-9223372036854775808 ~ 9223372036854775807）",
+                    node.line, node.col,
+                    "中言的整数是 64 位的；这么大的数请改用小数，或者先约分",
+                    snippet_of(self.source, node.line))
         return self.set_type(node, "整数" if isinstance(node.value, int) else "小数")
 
     def walk_Text(self, node):
@@ -472,7 +485,12 @@ class Checker:
         return self.set_type(node, SemType.list_of(elem))
 
     def walk_Unary(self, node):
-        ty = self.walk(node.operand)
+        # -9223372036854775808 是 long long 的最小合法值：字面量 2^63 本身越界，
+        # 只有前面带负号时才放行。
+        if node.op == "-" and isinstance(node.operand, ast.Num) and node.operand.value == (1 << 63):
+            ty = self.walk_Num(node.operand, allow_min=True)
+        else:
+            ty = self.walk(node.operand)
         if node.op == "非":
             return self.set_type(node, "布尔")
         return self.set_type(node, ty if ty != "布尔" else "整数")
