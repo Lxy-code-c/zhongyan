@@ -16,6 +16,9 @@ import platform
 import secrets
 import shutil
 import subprocess
+
+# 单次编译的硬超时（秒）：正常单文件程序 1~3 秒就编译完，60 秒已经非常宽松
+COMPILE_TIMEOUT_SEC = 60
 import sys
 import threading
 import time
@@ -297,7 +300,15 @@ def handle_build(payload):
     cmd = [cc, src, "-O2", "-o", exe_path] + cc_extra_flags(cc, "win" if is_win else "native")
     if backend == "asm" and not is_win:
         cmd.append("-no-pie")
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        # 编译一定要有上限：源码里写一个超大数组/超长初始化的 .zy，编译器能在
+        # 这一步卡几分钟，请求一直挂着、线程一直被占（本机编译没有别人限制我们）。
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=COMPILE_TIMEOUT_SEC)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "log": "",
+                "error": {"stage": "编译", "line": 0, "col": 0,
+                          "message": "编译超过 %d 秒，已中止" % COMPILE_TIMEOUT_SEC,
+                          "hint": "程序太大或编译器卡住了；先拆小一点，或检查有没有超大数组、巨长初始化"}}
     if proc.returncode != 0:
         log = (proc.stderr or proc.stdout or "")[:4000]
         return {"ok": False, "log": log,

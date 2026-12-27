@@ -31,9 +31,20 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 echo "== 1/6 交叉编译启动器（图标 + 版本信息一起打进去）=="
+# 版本资源跟着 zy/driver.py 的 VERSION 走，不再手改 app.rc：
+# 0.9.6~0.9.8 就是漏了这一步，右键看 exe 属性一直显示 0.9.7。
+RC="$WORK/app.rc"
+sed -e "s/^ FILEVERSION .*/ FILEVERSION ${VER//./,},0/" \
+    -e "s/^ PRODUCTVERSION .*/ PRODUCTVERSION ${VER//./,},0/" \
+    -e "s/\"FileVersion\", \"[^\"]*\"/\"FileVersion\", \"$VER\"/" \
+    -e "s/\"ProductVersion\", \"[^\"]*\"/\"ProductVersion\", \"$VER\"/" \
+    "$HERE/app.rc" > "$RC"
+# 图标用相对路径引用，所以把 ico 一起放进 $WORK（rc 文件里写绝对路径会被 zig rc
+# 按本地代码页解码，路径里有中文就找不到文件）
+cp "$HERE/app.ico" "$WORK/app.ico"
 # 注意 -- ：zig 会把以 / 开头的参数当成 Windows 风格选项，
 # 绝对路径不隔一个 -- 就会被吃成选项，rc 直接打 Usage 退出
-"$ZIG" rc -- "$HERE/app.rc" "$WORK/app.res"
+"$ZIG" rc -- "$RC" "$WORK/app.res"
 "$ZIG" cc -target x86_64-windows-gnu -O2 -Wl,--subsystem,windows \
     "$HERE/launcher_win.c" "$WORK/app.res" -o "$WORK/中言工坊.exe"
 
