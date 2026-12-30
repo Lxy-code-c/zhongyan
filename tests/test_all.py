@@ -23,6 +23,7 @@ sys.path.insert(0, ROOT)
 
 from zy.driver import analyze, compile_to_c, compile_to_asm, run_source  # noqa: E402
 from zy.errors import ZyError  # noqa: E402
+from zy.repl import run_repl  # noqa: E402
 
 PASS = 0
 FAIL = 0
@@ -751,6 +752,45 @@ def run_cc_lookup_cases():
     check_true("空路径不炸", cli.cc_version("") == "" and cli.cc_label(None) == "未找到")
 
 
+
+def repl_run(text):
+    """把一整串输入丢进 REPL，返回（退出码, 输出）。"""
+    import io
+
+    inp = io.StringIO(text)
+    out = io.StringIO()
+    code = run_repl(stdin=inp, out=out)
+    return code, out.getvalue()
+
+
+def run_repl_cases():
+    """交互式解释器：一行一跑、跨行续写、状态留存、报错不断线。"""
+    code, text = repl_run("设 甲 = 3\n打印(甲 * 2)\n:退出\n")
+    check_equal("repl 单行执行与变量留存", (code, "6\n" in text), (0, True))
+
+    # 注意：中言的「从 1 到 3」是左闭右开（跟 range 一样），只出 1、2
+    code, text = repl_run("循环 i 从 1 到 3 {\n打印(i)\n}\n:退出\n")
+    check_equal("repl 花括号续行", (code, "1\n2\n" in text and "3\n" not in text), (0, True))
+
+    code, text = repl_run("函数 平方(n) {\n返回 n * n\n}\n打印(平方(5))\n:退出\n")
+    check_equal("repl 函数定义后立即可调用", (code, "25\n" in text), (0, True))
+
+    code, text = repl_run("打印(未定义)\n打印(\"还活着\")\n:退出\n")
+    check_equal("repl 出错不退出会话", (code, "还没有定义" in text and "还活着" in text), (0, True))
+
+    code, text = repl_run("设 乙 = 7\n:查看\n:重置\n打印(乙)\n:退出\n")
+    check_equal("repl :查看 与 :重置", (code, "乙 = 7" in text and "还没有定义" in text), (0, True))
+
+    code, text = repl_run("打印(\"a\")\n")  # 没有 :退出，输入直接断掉
+    check_equal("repl 输入结束正常收尾", (code, "a\n" in text), (2, True))
+
+    code, text = repl_run(":不存在的命令\n:退出\n")
+    check_equal("repl 未知命令有提示", (code, "不认识的命令" in text), (0, True))
+
+    # 死循环也要能被步数上限拦住，不能把 REPL 卡死
+    code, text = repl_run("循环 i 从 1 到 100000000 {\n}\n打印(\"出来了\")\n:退出\n")
+    check_equal("repl 死循环被资源上限拦住", (code, "跑得太久" in text and "出来了" in text), (0, True))
+
 def main():
     print("=== 1. 语法与语义错误提示 ===")
     for name, src, stage, contains, line in ERRORS:
@@ -809,6 +849,9 @@ def main():
         bad("深嵌套表达式", "本该报“嵌套太深”")
     except ZyError as e:
         check_true("深嵌套表达式", "嵌套" in e.message, e.message)
+
+    print("=== 9. 交互式解释器（repl）===")
+    run_repl_cases()
 
     print()
     print("=" * 52)

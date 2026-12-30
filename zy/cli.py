@@ -10,6 +10,7 @@
     python3 -m zy c     你好.zy            只输出生成的 C 代码
     python3 -m zy asm   你好.zy            只输出生成的汇编
     python3 -m zy ide                      启动 中言工坊
+    python3 -m zy repl                     交互式解释器（一行一行敲）
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ USAGE = """中言 zyc 命令行  v{ver}
              --backend c|asm    选择后端（默认 c）
              --target win       交叉编译出 Windows 的 exe（需要 mingw-w64 或 tcc）
              --keep            保留中间生成的 .c / .s 文件
+  zyc repl [文件.zy]             交互式解释器（可先载入一个文件）
   zyc ide                        打开 中言工坊 图形界面
   zyc version                    显示版本
 """.format(ver=VERSION)
@@ -411,6 +413,9 @@ def _dispatch(argv=None):
         return cmd_emit(rest, "asm")
     if cmd in ("build", "编译"):
         return cmd_build(rest)
+    if cmd in ("repl", "交互", "交互式"):
+        from .repl import repl_main
+        return repl_main(rest)
     if cmd in ("ide", "工坊", "ide开始"):
         return cmd_ide(rest)
     # 直接给一个 .zy 文件 = 运行

@@ -11,7 +11,7 @@ from .errors import ZyError
 from .interp import Interpreter
 from .parser import parse
 
-VERSION = "0.9.9"
+VERSION = "0.10.0"
 LANG_NAME = "中言"
 SUFFIX = ".zy"
 
